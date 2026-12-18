@@ -50,6 +50,9 @@ Open http://localhost:8000. On a phone or another machine on the LAN, use the ho
 | `RATE_LIMIT_JOBS` | `8` | Downloads allowed per IP inside the rate window. Set `0` to disable. |
 | `RATE_LIMIT_WINDOW` | `600` | Rate-limit window in seconds. |
 | `JOB_TTL` | `1800` | Seconds a finished job and its temp file are kept before cleanup. |
+| `ADSENSE_CLIENT` | empty | AdSense publisher ID (`ca-pub-…`). Empty keeps every ad slot hidden. |
+| `ADSENSE_SLOT_TOP` | empty | Ad unit slot ID for the banner under the platform chips. |
+| `ADSENSE_SLOT_BOTTOM` | empty | Ad unit slot ID for the banner above the footer. |
 | `PORT` | `8000` | Used when running `python backend/main.py`. |
 
 Cookies tip: export them from your browser with an extension like "Get cookies.txt LOCALLY" and point `YTDLP_COOKIES_FILE` at the file. Keep it out of version control.
@@ -79,6 +82,23 @@ With cookies:
 docker run --rm -p 8000:8000 -v "$PWD/cookies.txt:/cookies.txt:ro" \
   -e YTDLP_COOKIES_FILE=/cookies.txt clippull
 ```
+
+## Ads
+
+Two responsive slots (under the platform chips, above the footer) are built in.
+They stay hidden until an AdSense publisher ID is configured:
+
+```bash
+export ADSENSE_CLIENT=ca-pub-XXXXXXXXXXXXXXXX
+export ADSENSE_SLOT_TOP=1234567890
+export ADSENSE_SLOT_BOTTOM=0987654321
+```
+
+`/api/config` exposes the setup to the frontend and `/ads.txt` is generated
+automatically from the publisher ID. AdSense still has to approve the site —
+tool pages with little text are frequently rejected, and downloader sites get
+extra scrutiny. If AdSense declines, the same slots work with any network:
+drop its loader into `frontend/ads.js`.
 
 ## Hosting
 

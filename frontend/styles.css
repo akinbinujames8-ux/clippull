@@ -184,6 +184,31 @@ button {
   font-size: 12px;
 }
 
+.ad-slot {
+  margin: 0 0 28px;
+}
+
+.ad-label {
+  display: block;
+  margin-bottom: 6px;
+  color: #4f544e;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.ad-body {
+  min-height: 90px;
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+@media (min-width: 680px) {
+  .ad-body {
+    min-height: 120px;
+  }
+}
+
 .result {
   display: grid;
   grid-template-columns: minmax(0, 320px) minmax(0, 1fr);

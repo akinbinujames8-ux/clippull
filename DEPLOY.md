@@ -86,3 +86,18 @@ sudo cloudflared service install
   `YTDLP_COOKIES_FILE=/path/to/cookies.txt`.
 - Keep yt-dlp current (`pip install -U yt-dlp`) — sites change their players.
 - Download only content you have the right to keep.
+
+## Ads
+
+The two ad slots stay hidden until these are set:
+
+| Variable | Example | Where |
+|---|---|---|
+| `ADSENSE_CLIENT` | `ca-pub-1234567890123456` | AdSense → Account → Settings |
+| `ADSENSE_SLOT_TOP` | `1234567890` | AdSense → Ads → By ad unit |
+| `ADSENSE_SLOT_BOTTOM` | `0987654321` | AdSense → Ads → By ad unit |
+
+On Render, set them under **Environment** (the blueprint asks for them on
+first deploy). `/ads.txt` is generated from `ADSENSE_CLIENT` automatically.
+AdSense approval is separate from deployment and can take days; tool-only
+pages with little text are often rejected.

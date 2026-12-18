@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 import yt_dlp
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
@@ -36,6 +36,10 @@ MAX_URL_LENGTH = 2048
 JOB_TTL = float(os.getenv("JOB_TTL", "1800"))
 RATE_LIMIT_JOBS = int(os.getenv("RATE_LIMIT_JOBS", "8"))
 RATE_LIMIT_WINDOW = float(os.getenv("RATE_LIMIT_WINDOW", "600"))
+
+ADSENSE_CLIENT = os.getenv("ADSENSE_CLIENT", "").strip()
+ADSENSE_SLOT_TOP = os.getenv("ADSENSE_SLOT_TOP", "").strip()
+ADSENSE_SLOT_BOTTOM = os.getenv("ADSENSE_SLOT_BOTTOM", "").strip()
 
 MEDIA_TYPES = {
     "mp4": "video/mp4",
@@ -476,6 +480,26 @@ def _cleanup_job(job_id: str) -> None:
         job = _jobs.pop(job_id, None)
     if job and job.tmpdir:
         shutil.rmtree(job.tmpdir, ignore_errors=True)
+
+
+@app.get("/api/config")
+async def site_config() -> dict[str, Any]:
+    return {
+        "ads": {
+            "enabled": bool(ADSENSE_CLIENT and (ADSENSE_SLOT_TOP or ADSENSE_SLOT_BOTTOM)),
+            "provider": "adsense" if ADSENSE_CLIENT else "none",
+            "client": ADSENSE_CLIENT,
+            "slots": {"top": ADSENSE_SLOT_TOP, "bottom": ADSENSE_SLOT_BOTTOM},
+        }
+    }
+
+
+@app.get("/ads.txt", include_in_schema=False)
+async def ads_txt() -> PlainTextResponse:
+    if not ADSENSE_CLIENT:
+        raise HTTPException(status_code=404, detail="No ad network configured.")
+    publisher = ADSENSE_CLIENT.removeprefix("ca-")
+    return PlainTextResponse(f"google.com, {publisher}, DIRECT, f08c47fec0942fa0\n")
 
 
 @app.get("/api/health")

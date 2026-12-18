@@ -10,3 +10,9 @@ services:
         value: "2"
       - key: RATE_LIMIT_JOBS
         value: "6"
+      - key: ADSENSE_CLIENT
+        sync: false
+      - key: ADSENSE_SLOT_TOP
+        sync: false
+      - key: ADSENSE_SLOT_BOTTOM
+        sync: false

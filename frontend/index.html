@@ -26,6 +26,11 @@
       <span>Facebook</span><span>Vimeo</span><span>Reddit</span><span>SoundCloud</span>
     </div>
 
+    <aside id="ad-top" class="ad-slot" hidden aria-label="Advertisement">
+      <span class="ad-label">advertisement</span>
+      <div class="ad-body"></div>
+    </aside>
+
     <section id="result" class="result" hidden aria-live="polite">
       <div class="thumb-wrap">
         <img id="thumb" alt="" loading="lazy">
@@ -54,11 +59,17 @@
 
     <p id="error" class="error" role="alert" hidden></p>
 
+    <aside id="ad-bottom" class="ad-slot" hidden aria-label="Advertisement">
+      <span class="ad-label">advertisement</span>
+      <div class="ad-body"></div>
+    </aside>
+
     <footer>
       clippull · files are removed from the server right after the transfer
     </footer>
   </main>
 
+  <script src="/ads.js" defer></script>
   <script src="/app.js"></script>
 </body>
 </html>
