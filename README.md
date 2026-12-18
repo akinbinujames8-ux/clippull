@@ -97,8 +97,47 @@ export ADSENSE_SLOT_BOTTOM=0987654321
 `/api/config` exposes the setup to the frontend and `/ads.txt` is generated
 automatically from the publisher ID. AdSense still has to approve the site —
 tool pages with little text are frequently rejected, and downloader sites get
-extra scrutiny. If AdSense declines, the same slots work with any network:
-drop its loader into `frontend/ads.js`.
+extra scrutiny.
+
+### Any other network (snippet provider)
+
+Fast/auto-approval networks (Adsterra, Monetag, HilltopAds, PropellerAds,
+PopAds, …) hand out script snippets instead of approvals. Drop them in
+`ads/top.html`, `ads/bottom.html`, `ads/global.html` and set:
+
+```bash
+export AD_PROVIDER=snippet
+export AD_TOP_FILE=ads/top.html
+export AD_BOTTOM_FILE=ads/bottom.html
+export AD_GLOBAL_FILE=ads/global.html
+```
+
+Banners render in sandboxed iframes; the global file is injected once for
+social bars/popunders. See [ads/README.md](ads/README.md).
+
+## Android app (AdMob)
+
+`android/` is a WebView wrapper with a native AdMob banner. GitHub Actions
+builds it on every push that touches `android/` and attaches the APK to the
+`android-latest` release:
+
+```
+https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-android.apk
+```
+
+Install on Android 8+ (allow installs from unknown sources). The app ships with
+Google's AdMob **test** IDs and the current tunnel URL. To use your own:
+
+- Repository variable `SITE_URL` — your deployed server, e.g. the Render URL
+- Repository secret `ADMOB_APP_ID` — `ca-app-pub-…~…`
+- Repository secret `ADMOB_BANNER_ID` — `ca-app-pub-…/…`
+
+Then re-run the **Android APK** workflow. Register the AdMob app with package
+name `com.clippull.app`. The APK is debug-signed; Play Store distribution needs
+a release keystore.
+
+The gear in the top-right corner of the app lets you change the server URL at
+runtime without rebuilding.
 
 ## Hosting
 

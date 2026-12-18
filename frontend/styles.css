@@ -203,6 +203,13 @@ button {
   border-radius: 12px;
 }
 
+.ad-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+
 @media (min-width: 680px) {
   .ad-body {
     min-height: 120px;

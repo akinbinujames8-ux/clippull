@@ -1,0 +1,57 @@
+name: Android APK
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        working-directory: android
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ADMOB_BANNER_ID: ${{ secrets.ADMOB_BANNER_ID }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk clippull-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clippull-android-apk
+          path: clippull-android.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: clippull Android (latest)
+          body: |
+            Debug-signed APK built from ${{ github.sha }}.
+
+            Install on Android 8+ (allow installs from unknown sources).
+            If the app can't reach the server, tap the gear and enter your
+            server URL, or set the `SITE_URL` repository variable and rerun.
+          files: clippull-android.apk
+          make_latest: true
+          allowUpdates: true

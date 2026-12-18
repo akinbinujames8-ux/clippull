@@ -41,6 +41,24 @@ ADSENSE_CLIENT = os.getenv("ADSENSE_CLIENT", "").strip()
 ADSENSE_SLOT_TOP = os.getenv("ADSENSE_SLOT_TOP", "").strip()
 ADSENSE_SLOT_BOTTOM = os.getenv("ADSENSE_SLOT_BOTTOM", "").strip()
 
+AD_PROVIDER = os.getenv("AD_PROVIDER", "").strip().lower()
+AD_TOP_FILE = os.getenv("AD_TOP_FILE", "").strip()
+AD_BOTTOM_FILE = os.getenv("AD_BOTTOM_FILE", "").strip()
+AD_GLOBAL_FILE = os.getenv("AD_GLOBAL_FILE", "").strip()
+ADS_TXT = os.getenv("ADS_TXT", "").strip()
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        value = default
+    return max(low, min(high, value))
+
+
+AD_TOP_HEIGHT = _env_int("AD_TOP_HEIGHT", 100, 50, 800)
+AD_BOTTOM_HEIGHT = _env_int("AD_BOTTOM_HEIGHT", 100, 50, 800)
+
 MEDIA_TYPES = {
     "mp4": "video/mp4",
     "m4v": "video/mp4",
@@ -74,6 +92,52 @@ def _find_ffmpeg() -> str | None:
 
 
 FFMPEG_PATH = _find_ffmpeg()
+
+
+def _read_snippet(path_value: str) -> str:
+    if not path_value:
+        return ""
+    path = Path(path_value)
+    if not path.is_absolute():
+        path = BASE_DIR.parent / path
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _ad_config() -> dict[str, Any]:
+    top = _read_snippet(AD_TOP_FILE)
+    bottom = _read_snippet(AD_BOTTOM_FILE)
+    global_snippet = _read_snippet(AD_GLOBAL_FILE)
+
+    provider = AD_PROVIDER
+    if provider not in ("adsense", "snippet"):
+        if ADSENSE_CLIENT:
+            provider = "adsense"
+        elif top or bottom or global_snippet:
+            provider = "snippet"
+        else:
+            provider = "none"
+
+    if provider == "adsense" and ADSENSE_CLIENT:
+        return {
+            "enabled": bool(ADSENSE_SLOT_TOP or ADSENSE_SLOT_BOTTOM),
+            "provider": "adsense",
+            "client": ADSENSE_CLIENT,
+            "slots": {"top": ADSENSE_SLOT_TOP, "bottom": ADSENSE_SLOT_BOTTOM},
+        }
+
+    if provider == "snippet":
+        return {
+            "enabled": bool(top or bottom or global_snippet),
+            "provider": "snippet",
+            "top": {"html": top, "height": AD_TOP_HEIGHT},
+            "bottom": {"html": bottom, "height": AD_BOTTOM_HEIGHT},
+            "global": global_snippet,
+        }
+
+    return {"enabled": False, "provider": "none"}
 
 
 @dataclass
@@ -484,22 +548,17 @@ def _cleanup_job(job_id: str) -> None:
 
 @app.get("/api/config")
 async def site_config() -> dict[str, Any]:
-    return {
-        "ads": {
-            "enabled": bool(ADSENSE_CLIENT and (ADSENSE_SLOT_TOP or ADSENSE_SLOT_BOTTOM)),
-            "provider": "adsense" if ADSENSE_CLIENT else "none",
-            "client": ADSENSE_CLIENT,
-            "slots": {"top": ADSENSE_SLOT_TOP, "bottom": ADSENSE_SLOT_BOTTOM},
-        }
-    }
+    return {"ads": _ad_config()}
 
 
 @app.get("/ads.txt", include_in_schema=False)
 async def ads_txt() -> PlainTextResponse:
-    if not ADSENSE_CLIENT:
-        raise HTTPException(status_code=404, detail="No ad network configured.")
-    publisher = ADSENSE_CLIENT.removeprefix("ca-")
-    return PlainTextResponse(f"google.com, {publisher}, DIRECT, f08c47fec0942fa0\n")
+    if ADS_TXT:
+        return PlainTextResponse(ADS_TXT.rstrip() + "\n")
+    if ADSENSE_CLIENT:
+        publisher = ADSENSE_CLIENT.removeprefix("ca-")
+        return PlainTextResponse(f"google.com, {publisher}, DIRECT, f08c47fec0942fa0\n")
+    raise HTTPException(status_code=404, detail="No ad network configured.")
 
 
 @app.get("/api/health")
