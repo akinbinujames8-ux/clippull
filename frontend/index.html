@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>clippull — clean video downloads</title>
+  <meta name="description" content="Download videos from YouTube, TikTok, Instagram, X and more without a watermark.">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div class="badge"><span class="dot"></span> no watermark · no signup · self-hosted</div>
+      <h1>grab the clip.<br><span class="accent">skip the watermark.</span></h1>
+      <p class="sub">Paste a link from YouTube, TikTok, Instagram, X and more. Pick a quality. Keep the file.</p>
+    </header>
+
+    <form id="url-form" class="url-box" autocomplete="off">
+      <input id="url-input" type="text" inputmode="url" placeholder="https://…" aria-label="Video URL" required>
+      <button id="paste-btn" class="ghost" type="button" hidden>paste</button>
+      <button id="fetch-btn" class="primary" type="submit">fetch</button>
+    </form>
+
+    <div class="platforms" aria-hidden="true">
+      <span>YouTube</span><span>TikTok</span><span>Instagram</span><span>X</span>
+      <span>Facebook</span><span>Vimeo</span><span>Reddit</span><span>SoundCloud</span>
+    </div>
+
+    <section id="result" class="result" hidden aria-live="polite">
+      <div class="thumb-wrap">
+        <img id="thumb" alt="" loading="lazy">
+        <span id="duration" class="duration"></span>
+      </div>
+      <div class="meta">
+        <p id="source" class="source"></p>
+        <h2 id="title"></h2>
+        <p id="uploader" class="uploader"></p>
+        <div class="controls">
+          <label class="select-wrap">
+            <span>format</span>
+            <select id="quality"></select>
+          </label>
+          <button id="download-btn" class="primary wide" type="button">download</button>
+        </div>
+        <div id="progress" class="progress" hidden>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="progress-bar" class="progress-bar"></div>
+          </div>
+          <p id="progress-text" class="progress-text"></p>
+        </div>
+        <p id="status" class="status" role="status"></p>
+      </div>
+    </section>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <footer>
+      clippull · files are removed from the server right after the transfer
+    </footer>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

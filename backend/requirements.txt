@@ -1,0 +1,6 @@
+fastapi>=0.110,<1
+uvicorn[standard]>=0.29,<1
+yt-dlp>=2025.1.15
+pydantic>=2,<3
+# Ships a static ffmpeg binary when the host has none on PATH.
+imageio-ffmpeg>=0.5

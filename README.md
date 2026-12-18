@@ -1,0 +1,93 @@
+# clippull
+
+A self-hosted video downloader website. Paste a link, pick a quality, keep the file.
+Watermark-free where the platform serves a clean stream (TikTok, Instagram, YouTube, X, Facebook, Vimeo, Reddit, SoundCloud and the rest of the yt-dlp extractor list).
+
+## Stack
+
+- **Backend** — FastAPI + [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+- **Frontend** — plain HTML/CSS/JS, served by the same FastAPI process
+- **Media** — ffmpeg (merging video+audio, MP3 extraction)
+
+## Requirements
+
+- Python 3.10+
+- ffmpeg on `PATH` — optional. If it is missing, the backend falls back to the static binary shipped by `imageio-ffmpeg` (installed with the requirements).
+
+## Run it
+
+```bash
+cd clippull
+./start.sh    # server + public Cloudflare tunnel
+```
+
+Or server only:
+
+```bash
+cd clippull
+./run.sh
+```
+
+Or manually:
+
+```bash
+cd clippull
+python -m venv .venv
+source .venv/bin/activate
+pip install -r backend/requirements.txt
+uvicorn main:app --app-dir backend --reload
+```
+
+Open http://localhost:8000. On a phone or another machine on the LAN, use the host's IP: `http://<host-ip>:8000`.
+
+## Configuration
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `YTDLP_COOKIES_FILE` | empty | Path to a Netscape-format cookies file. Needed for age-restricted, private, or login-walled content (Instagram often needs this). |
+| `MAX_CONCURRENT_DOWNLOADS` | `3` | Parallel download jobs before the server answers 429. |
+| `DOWNLOAD_SLOT_TIMEOUT` | `45` | Seconds a request waits for a free slot. |
+| `RATE_LIMIT_JOBS` | `8` | Downloads allowed per IP inside the rate window. Set `0` to disable. |
+| `RATE_LIMIT_WINDOW` | `600` | Rate-limit window in seconds. |
+| `JOB_TTL` | `1800` | Seconds a finished job and its temp file are kept before cleanup. |
+| `PORT` | `8000` | Used when running `python backend/main.py`. |
+
+Cookies tip: export them from your browser with an extension like "Get cookies.txt LOCALLY" and point `YTDLP_COOKIES_FILE` at the file. Keep it out of version control.
+
+## API
+
+- `POST /api/info` — `{"url": "..."}` → title, uploader, thumbnail, duration, available heights, per-resolution options (width/height/estimated size), audio flag
+- `POST /api/jobs` — `{"url": "...", "kind": "video"|"audio", "height": 720}` → `{"id": "..."}`; starts a background download
+- `GET /api/jobs/{id}` — current state: status, stage, percent, bytes, speed, eta, filename, error
+- `GET /api/jobs/{id}/events` — Server-Sent Events stream of the same state, one event per change
+- `GET /api/jobs/{id}/file` — streams the finished file, then deletes the job
+- `POST /api/download` — synchronous alternative: streams the finished file in one response
+- `GET /api/health` — server + ffmpeg + cookies status
+
+Downloads go to a per-request temp directory that is deleted as soon as the file is served (or after `JOB_TTL` if never fetched).
+
+## Docker
+
+```bash
+docker build -t clippull .
+docker run --rm -p 8000:8000 clippull
+```
+
+With cookies:
+
+```bash
+docker run --rm -p 8000:8000 -v "$PWD/cookies.txt:/cookies.txt:ro" \
+  -e YTDLP_COOKIES_FILE=/cookies.txt clippull
+```
+
+## Hosting
+
+See [DEPLOY.md](DEPLOY.md) for the live Cloudflare tunnel, a permanent free
+subdomain on Render, and custom-domain options.
+
+## Notes
+
+- Only public content is handled by default. Private/paid content needs cookies and is still limited by the platform.
+- "No watermark" depends on what the platform serves through its own streams; yt-dlp picks the cleanest available format.
+- Keep yt-dlp current (`pip install -U yt-dlp`) when a site changes its player.
+- Only download content you have the right to keep.
