@@ -7,12 +7,15 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +23,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -33,6 +37,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
@@ -55,8 +60,11 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 
@@ -82,6 +90,7 @@ class MainActivity : Activity() {
     private lateinit var fetchBtn: Button
     private lateinit var statusView: TextView
     private lateinit var errorView: TextView
+    private lateinit var updateView: TextView
     private lateinit var progressRow: LinearLayout
     private lateinit var progressBar: ProgressBar
     private lateinit var progressText: TextView
@@ -110,12 +119,14 @@ class MainActivity : Activity() {
         val duration: Int,
         val thumbnailUrl: String?,
         val options: List<QualityOption>,
+        val infoFile: File? = null,
     )
 
     private var engineReady = false
     private var fetching = false
     private var downloading = false
     private var currentUrl = ""
+    private var currentInfoFile: File? = null
     private var qualityOptions: List<QualityOption> = emptyList()
     private var selectedQualityIndex = 0
 
@@ -141,14 +152,17 @@ class MainActivity : Activity() {
     private var wentBackgroundAt = 0L
     private var lastAppOpenShownAt = 0L
     private var lastInterstitialShownAt = 0L
+    private var lastFullScreenAdShownAt = 0L
 
-    // ---- Update state -------------------------------------------------------
+    // ---- Auto-update state --------------------------------------------------
 
     private var pendingUpdate: UpdateInfo? = null
-    private var updateDialogShowing = false
-    private var lastUpdatePromptAt = 0L
-    private var lastUpdatePromptCode = 0
+    private var updateDownloading = false
+    private var updateCheckRunning = false
+    private var allowMeteredUpdate = false
     private var lastUpdateCheckAt = 0L
+    private var lastInstallPromptAt = 0L
+    private var lastInstallPromptCode = 0
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -158,14 +172,15 @@ class MainActivity : Activity() {
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         lastAppOpenShownAt = prefs.getLong(KEY_APP_OPEN_SHOWN_AT, 0L)
-        lastUpdatePromptAt = prefs.getLong(KEY_UPDATE_PROMPT_AT, 0L)
-        lastUpdatePromptCode = prefs.getInt(KEY_UPDATE_PROMPT_CODE, 0)
+        lastInstallPromptAt = prefs.getLong(KEY_INSTALL_PROMPT_AT, 0L)
+        lastInstallPromptCode = prefs.getInt(KEY_INSTALL_PROMPT_CODE, 0)
 
         buildUi()
         initEngine()
         gatherConsent()
+        cleanupOldUpdateFiles()
         handler.postDelayed({
-            if (!isFinishing && !isDestroyed) checkForUpdates()
+            if (!isFinishing && !isDestroyed) maybeCheckForUpdates()
         }, UPDATE_CHECK_START_DELAY_MS)
     }
 
@@ -280,6 +295,12 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         content.addView(errorView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10))
+
+        updateView = label("", 13f, accentColor, bold = true).apply {
+            visibility = View.GONE
+            setOnClickListener { handleUpdateViewClick() }
+        }
+        content.addView(updateView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
 
         progressRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -399,21 +420,7 @@ class MainActivity : Activity() {
                     showError(failure)
                 }
             }
-            if (failure == null) maybeUpdateYtDlp()
         }.start()
-    }
-
-    private fun maybeUpdateYtDlp() {
-        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        val now = System.currentTimeMillis()
-        if (now - prefs.getLong(KEY_YTDLP_UPDATE_AT, 0L) < YTDLP_UPDATE_INTERVAL_MS) return
-        try {
-            // Library updater fetches the latest stable yt-dlp and re-initializes it.
-            YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
-            prefs.edit().putLong(KEY_YTDLP_UPDATE_AT, now).apply()
-        } catch (_: Exception) {
-            // Keep the bundled yt-dlp; retry on the next launch.
-        }
     }
 
     // ---- Fetching video info ------------------------------------------------
@@ -445,6 +452,21 @@ class MainActivity : Activity() {
         urlInput.setSelection(value.length)
     }
 
+    private fun ytdlpCacheDir(): File = File(cacheDir, "ytdlp-cache").apply { mkdirs() }
+
+    private fun extractJsonPayload(out: String): String =
+        out.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.startsWith("{") }
+            ?: out.trim()
+
+    private fun saveInfoJson(raw: String): File? = try {
+        val dir = File(cacheDir, "ytdlp-info").apply { mkdirs() }
+        File(dir, "info-${System.currentTimeMillis()}.json").apply { writeText(raw) }
+    } catch (_: Exception) {
+        null
+    }
+
     private fun handleFetch() {
         if (fetching) return
         if (!engineReady) {
@@ -470,13 +492,11 @@ class MainActivity : Activity() {
                 request.addOption("--no-playlist")
                 request.addOption("--no-warnings")
                 request.addOption("--dump-json")
+                request.addOption("--cache-dir", ytdlpCacheDir().absolutePath)
+                request.addOption("--socket-timeout", 20)
                 val response = YoutubeDL.getInstance().execute(request, "info-${System.nanoTime()}") { _, _, _ -> }
-                val raw = response.out
-                    .lineSequence()
-                    .map { it.trim() }
-                    .lastOrNull { it.startsWith("{") }
-                    ?: response.out.trim()
-                parseVideoInfo(JSONObject(raw))
+                val raw = extractJsonPayload(response.out)
+                parseVideoInfo(JSONObject(raw)).copy(infoFile = saveInfoJson(raw))
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -486,6 +506,7 @@ class MainActivity : Activity() {
                 setStatus(null)
                 outcome.onSuccess { video -> renderInfo(url, video) }
                     .onFailure { showError(cleanError(it)) }
+                if (pendingUpdate != null) scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
             }
         }.start()
     }
@@ -645,6 +666,7 @@ class MainActivity : Activity() {
 
     private fun renderInfo(url: String, video: FetchedVideo) {
         currentUrl = url
+        currentInfoFile = video.infoFile
         qualityOptions = video.options
         selectedQualityIndex = 0
         hdNote.visibility = if (optionsHaveHd()) View.VISIBLE else View.GONE
@@ -749,63 +771,45 @@ class MainActivity : Activity() {
         if (downloading) return
         val url = currentUrl
         if (url.isEmpty()) return
+        val infoFile = currentInfoFile?.takeIf { it.isFile }
         downloading = true
         downloadBtn.isEnabled = false
         downloadBtn.text = "Downloading…"
         hideError()
-        showProgress(0, "starting download…")
+        showProgress(0, "preparing download…")
 
         val dir = File(cacheDir, "dl-${UUID.randomUUID()}").apply { mkdirs() }
         Thread {
             var savedName: String? = null
             var failure: String? = null
             try {
-                val request = YoutubeDLRequest(url)
-                request.addOption("--no-playlist")
-                request.addOption("--no-warnings")
-                request.addOption("--newline")
-                request.addOption("-o", File(dir, "%(title)s [%(id)s].%(ext)s").absolutePath)
-
-                if (option.kind == "audio") {
-                    request.addOption("-f", "bestaudio/best")
-                    request.addOption("-x")
-                    request.addOption("--audio-format", "mp3")
-                    request.addOption("--audio-quality", "0")
-                } else {
-                    val selector = option.height
-                        ?.let { height ->
-                            val capped = height.coerceAtLeast(144)
-                            "bestvideo[height<=$capped]+bestaudio/best[height<=$capped]/best"
-                        }
-                        ?: "bestvideo+bestaudio/best"
-                    request.addOption("-f", selector)
-                    request.addOption("--merge-output-format", "mp4")
-                }
-
-                val processId = "clippull-${System.nanoTime()}"
-                var lastPercent = -1f
-                var lastEmitAt = 0L
-                YoutubeDL.getInstance().execute(request, processId) { progress, eta, _ ->
-                    val now = System.currentTimeMillis()
-                    if (progress > 0f && (progress - lastPercent >= 1f || now - lastEmitAt >= 500)) {
-                        lastPercent = progress
-                        lastEmitAt = now
-                        val percent = progress.toInt().coerceIn(0, 100)
-                        val etaText = if (eta > 0) " · ETA ${eta}s" else ""
-                        runOnUiThread {
-                            if (!isFinishing && !isDestroyed) {
-                                showProgress(percent, "downloading… $percent%$etaText")
-                            }
-                        }
+                var transferStarted = false
+                val onTransferStarted: () -> Unit = { transferStarted = true }
+                if (infoFile != null) {
+                    postProgress(0, "starting download…")
+                    try {
+                        executeDownload(option, dir, infoFile, onTransferStarted)
+                    } catch (error: Exception) {
+                        if (transferStarted) throw error
+                        // Cached video links/headers expired: fetch them fresh once.
+                        clearDirectory(dir)
+                        postProgress(0, "starting download…")
+                        executeDownload(option, dir, null, onTransferStarted, url)
                     }
+                } else {
+                    postProgress(0, "starting download…")
+                    executeDownload(option, dir, null, onTransferStarted, url)
                 }
 
                 val files = dir.listFiles()
-                    ?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                    ?.filter {
+                        it.isFile && it.length() > 0 &&
+                            !it.name.endsWith(".part") &&
+                            !it.name.endsWith(".ytdl") &&
+                            !it.name.endsWith(".temp")
+                    }
                     .orEmpty()
-                if (files.isEmpty()) throw IllegalStateException("Nothing was downloaded.")
-                val output = files.maxByOrNull { it.length() }
-                    ?: throw IllegalStateException("Nothing was downloaded.")
+                val output = pickDownloadedFile(files)
                 savedName = publishToDownloads(output)
             } catch (error: Exception) {
                 failure = cleanError(error)
@@ -828,11 +832,117 @@ class MainActivity : Activity() {
                     showProgress(100, "saved")
                     setStatus("Saved to Downloads/clippull/${savedName.orEmpty()}")
                     handler.postDelayed({
-                        if (!isFinishing && !isDestroyed) maybeShowInterstitial()
+                        if (!isFinishing && !isDestroyed) {
+                            maybeShowInterstitial()
+                            maybeLaunchUpdateInstaller()
+                        }
                     }, INTERSTITIAL_DELAY_MS)
                 }
+                if (pendingUpdate != null) scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
             }
         }.start()
+    }
+
+    private fun executeDownload(
+        option: QualityOption,
+        dir: File,
+        infoFile: File?,
+        onTransferStarted: () -> Unit,
+        url: String? = null,
+    ) {
+        val request = if (infoFile != null) {
+            YoutubeDLRequest(emptyList<String>()).apply {
+                addOption("--load-info-json", infoFile.absolutePath)
+            }
+        } else {
+            YoutubeDLRequest(url ?: throw IllegalStateException("Missing video URL."))
+        }
+        request.addOption("--no-playlist")
+        request.addOption("--no-warnings")
+        request.addOption("--newline")
+        request.addOption("--cache-dir", ytdlpCacheDir().absolutePath)
+        request.addOption("--socket-timeout", 20)
+        request.addOption("-o", File(dir, "%(title)s [%(id)s].%(ext)s").absolutePath)
+
+        if (option.kind == "audio") {
+            request.addOption("-f", "bestaudio/best")
+            request.addOption("-x")
+            request.addOption("--audio-format", "mp3")
+            request.addOption("--audio-quality", "0")
+        } else {
+            val selector = option.height
+                ?.let { height ->
+                    val capped = height.coerceAtLeast(144)
+                    "bestvideo[height<=$capped]+bestaudio/best[height<=$capped]/best"
+                }
+                ?: "bestvideo+bestaudio/best"
+            request.addOption("-f", selector)
+            request.addOption("--merge-output-format", "mp4")
+        }
+
+        var finishPhase = false
+        var finished = false
+        var lastPercent = -1
+        var lastText = ""
+        var lastEmitAt = 0L
+        val processId = "clippull-${System.nanoTime()}"
+        YoutubeDL.getInstance().execute(request, processId) { progress, eta, line ->
+            val now = System.currentTimeMillis()
+            val trimmed = line.trim()
+            if (!finished && progress > 0f) {
+                finished = true
+                onTransferStarted()
+            }
+            val finishLabel = if (option.kind == "audio") "converting to MP3…" else "merging audio + video…"
+            if (trimmed.contains("Merging formats") ||
+                trimmed.startsWith("[Merger]") ||
+                trimmed.startsWith("[ExtractAudio]") ||
+                trimmed.startsWith("size=")
+            ) {
+                if (!finishPhase) {
+                    finishPhase = true
+                    lastEmitAt = now
+                    postProgress(99, finishLabel)
+                }
+                return@execute
+            }
+            if (progress > 0f && !finishPhase) {
+                val percent = progress.toInt().coerceIn(0, 100)
+                if (percent != lastPercent || now - lastEmitAt >= 450) {
+                    lastPercent = percent
+                    lastEmitAt = now
+                    val etaText = if (eta > 0) " · ETA ${eta}s" else ""
+                    val text = "downloading… $percent%$etaText"
+                    if (text != lastText) {
+                        lastText = text
+                        postProgress(percent, text)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pickDownloadedFile(files: List<File>): File {
+        if (files.isEmpty()) throw IllegalStateException("Nothing was downloaded.")
+        val intermediate = Regex("""\.f[0-9A-Za-z_-]+\.[A-Za-z0-9]+$""")
+        val finished = files.filter { !intermediate.containsMatchIn(it.name) }
+        if (finished.isNotEmpty()) return finished.maxByOrNull { it.length() }!!
+        throw IllegalStateException("Could not finish the file (merging failed). Try again.")
+    }
+
+    private fun clearDirectory(dir: File) {
+        try {
+            dir.listFiles()?.forEach { it.deleteRecursively() }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun postProgress(percent: Int, message: String) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && downloading) {
+                showProgress(percent, message)
+            }
+        }
     }
 
     private fun sanitizeFilename(raw: String?): String? {
@@ -989,6 +1099,7 @@ class MainActivity : Activity() {
 
     private fun hideResult() {
         resultCard.visibility = View.GONE
+        currentInfoFile = null
         qualityOptions = emptyList()
         selectedQualityIndex = 0
         if (::qualityList.isInitialized) qualityList.removeAllViews()
@@ -996,18 +1107,60 @@ class MainActivity : Activity() {
         setStatus(null)
     }
 
-    // ---- Online updates -----------------------------------------------------
+    // ---- Automatic app updates ---------------------------------------------
+
+    private fun cleanupOldUpdateFiles() {
+        Thread {
+            try {
+                val updates = File(filesDir, "updates")
+                updates.listFiles()?.forEach { file ->
+                    val match = Regex("""clippull-(\d+)\.apk(?:\.part)?""").matchEntire(file.name)
+                    val code = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    if (code <= BuildConfig.VERSION_CODE) file.delete()
+                }
+                val infoDir = File(cacheDir, "ytdlp-info")
+                val cutoff = System.currentTimeMillis() - 6 * 60 * 60 * 1000L
+                infoDir.listFiles()?.forEach { file ->
+                    if (file.lastModified() < cutoff) file.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
+    private fun updateApkFile(update: UpdateInfo): File =
+        File(File(filesDir, "updates"), "clippull-${update.versionCode}.apk")
 
     private fun maybeCheckForUpdates() {
+        val known = pendingUpdate
+        if (known != null) {
+            if (updateApkFile(known).isFile) {
+                maybeLaunchUpdateInstaller()
+            } else if (!updateDownloading) {
+                scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
+            }
+            return
+        }
+        if (updateCheckRunning) return
         val now = System.currentTimeMillis()
         if (lastUpdateCheckAt != 0L && now - lastUpdateCheckAt < UPDATE_CHECK_INTERVAL_MS) return
         checkForUpdates()
     }
 
+    private fun isOnMeteredNetwork(): Boolean = try {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        manager.isActiveNetworkMetered
+    } catch (_: Exception) {
+        true
+    }
+
     private fun checkForUpdates() {
+        if (updateCheckRunning) return
+        updateCheckRunning = true
         lastUpdateCheckAt = System.currentTimeMillis()
         Thread {
-            var info: UpdateInfo? = null
+            var found: UpdateInfo? = null
+            var checked = false
             var connection: HttpURLConnection? = null
             try {
                 connection = (URL(UPDATE_MANIFEST_URL).openConnection() as HttpURLConnection).apply {
@@ -1016,90 +1169,389 @@ class MainActivity : Activity() {
                     instanceFollowRedirects = true
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("User-Agent", "clippull-android/${BuildConfig.VERSION_NAME}")
                 }
                 if (connection.responseCode in 200..299) {
                     val body = connection.inputStream.bufferedReader().use { it.readText() }
                     val json = JSONObject(body)
                     val code = json.optInt("versionCode", 0)
+                    if (code > 0) checked = true
                     if (code > BuildConfig.VERSION_CODE) {
-                        info = UpdateInfo(
-                            versionCode = code,
-                            versionName = json.optString("versionName", code.toString()),
-                            apkUrl = json.optString("apkUrl", UPDATE_APK_URL),
-                        )
+                        val apkUrl = json.optString("apkUrl", UPDATE_APK_URL).ifBlank { UPDATE_APK_URL }
+                        if (apkUrl.startsWith("https://")) {
+                            found = UpdateInfo(
+                                versionCode = code,
+                                versionName = json.optString("versionName", code.toString()),
+                                apkUrl = apkUrl,
+                                sha256 = json.optString("sha256", "").trim().lowercase(),
+                                size = json.optLong("size", 0L),
+                            )
+                        }
                     }
                 }
             } catch (_: Exception) {
-                // Offline or manifest unavailable; the next check retries.
+                // Offline or manifest unavailable; try again later.
             } finally {
                 connection?.disconnect()
             }
-            val update = info ?: return@Thread
+            val update = found
+            val verifiedExisting = if (update != null) {
+                val existing = updateApkFile(update)
+                val ready = existing.isFile && verifyUpdateApk(existing, update)
+                if (existing.isFile && !ready) existing.delete()
+                if (ready) existing else null
+            } else {
+                null
+            }
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
+                updateCheckRunning = false
+                if (!checked) {
+                    // Retry sooner than the usual interval after a failed check.
+                    lastUpdateCheckAt = System.currentTimeMillis() -
+                        UPDATE_CHECK_INTERVAL_MS + UPDATE_CHECK_RETRY_MS
+                }
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (update != null) {
                     pendingUpdate = update
-                    maybeShowUpdateDialog()
+                    if (verifiedExisting != null) {
+                        onUpdateReady(update, verifiedExisting)
+                    } else {
+                        scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
+                    }
                 }
             }
         }.start()
     }
 
-    private fun maybeShowUpdateDialog() {
-        if (!isForeground || updateDialogShowing) return
-        if (isFinishing || isDestroyed) return
-        if (fullScreenShowing) {
-            handler.removeCallbacks(updateRetryRunnable)
-            handler.postDelayed(updateRetryRunnable, UPDATE_PROMPT_RETRY_MS)
-            return
-        }
-        val update = pendingUpdate ?: return
-        val now = System.currentTimeMillis()
-        if (update.versionCode == lastUpdatePromptCode &&
-            now - lastUpdatePromptAt < UPDATE_PROMPT_COOLDOWN_MS
-        ) {
-            return
-        }
-        pendingUpdate = null
-        updateDialogShowing = true
-        lastUpdatePromptAt = now
-        lastUpdatePromptCode = update.versionCode
-        getSharedPreferences(PREFS, MODE_PRIVATE)
-            .edit()
-            .putLong(KEY_UPDATE_PROMPT_AT, now)
-            .putInt(KEY_UPDATE_PROMPT_CODE, update.versionCode)
-            .apply()
+    private val updateTickRunnable = Runnable { maybeStartUpdateDownload() }
 
-        AlertDialog.Builder(this)
-            .setTitle("Update available")
-            .setMessage(
-                "clippull ${update.versionName} is ready. " +
-                    "Update now to get the latest features and fixes.",
+    private fun scheduleUpdateTick(delayMs: Long) {
+        handler.removeCallbacks(updateTickRunnable)
+        handler.postDelayed(updateTickRunnable, delayMs)
+    }
+
+    private fun maybeStartUpdateDownload() {
+        val update = pendingUpdate ?: return
+        if (updateDownloading || isFinishing || isDestroyed) return
+        if (!isForeground) return
+        if (fetching || downloading) {
+            scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
+            return
+        }
+        val target = updateApkFile(update)
+        if (target.isFile) {
+            onUpdateReady(update, target)
+            return
+        }
+        if (!allowMeteredUpdate && isOnMeteredNetwork()) {
+            showUpdateStatus(
+                "Update ${update.versionName} downloads automatically on Wi-Fi — tap to download now",
             )
-            .setPositiveButton("Update") { _, _ ->
-                updateDialogShowing = false
-                openUpdateUrl(update.apkUrl)
+            scheduleUpdateTick(UPDATE_RETRY_MS)
+            return
+        }
+        updateDownloading = true
+        showUpdateStatus("Downloading update ${update.versionName}…")
+        Thread {
+            var ready: File? = null
+            try {
+                val dir = File(filesDir, "updates").apply { mkdirs() }
+                val part = File(dir, "${target.name}.part")
+                downloadUpdateApk(update, part) { done, total ->
+                    val label = if (total > 0) {
+                        val pct = ((done * 100) / total).toInt().coerceIn(0, 100)
+                        "Downloading update ${update.versionName}… $pct%"
+                    } else {
+                        "Downloading update ${update.versionName}…"
+                    }
+                    showUpdateStatus(label)
+                }
+                if (update.sha256.isNotBlank() &&
+                    !sha256Hex(part).equals(update.sha256, ignoreCase = true)
+                ) {
+                    part.delete()
+                    throw IOException("checksum mismatch")
+                }
+                if (!verifyUpdateApk(part, update)) {
+                    part.delete()
+                    throw IOException("verification failed")
+                }
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true)
+                    part.delete()
+                }
+                ready = target
+            } catch (_: Exception) {
             }
-            .setNegativeButton("Later") { _, _ ->
-                updateDialogShowing = false
+            runOnUiThread {
+                updateDownloading = false
+                allowMeteredUpdate = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (ready != null) {
+                    onUpdateReady(update, ready!!)
+                } else {
+                    showUpdateStatus("Update download will resume later")
+                    scheduleUpdateTick(UPDATE_RETRY_MS)
+                }
             }
-            .setOnCancelListener {
-                updateDialogShowing = false
+        }.start()
+    }
+
+    private fun downloadUpdateApk(update: UpdateInfo, part: File, onProgress: (Long, Long) -> Unit) {
+        part.parentFile?.mkdirs()
+        var currentUrl = URL(update.apkUrl)
+        var redirects = 0
+        var restarted = false
+        while (true) {
+            val existing = if (part.isFile) part.length() else 0L
+            val connection = (currentUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "clippull-android/${BuildConfig.VERSION_NAME}")
+                setRequestProperty("Accept", "application/octet-stream")
+                if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
             }
+            val code = try {
+                connection.responseCode
+            } catch (error: Exception) {
+                connection.disconnect()
+                throw error
+            }
+            if (code in 300..399) {
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (location.isNullOrBlank() || ++redirects > 6) {
+                    throw IOException("Update download redirect failed.")
+                }
+                currentUrl = URL(currentUrl, location)
+                continue
+            }
+            if (code == 416) {
+                connection.disconnect()
+                if (restarted) throw IOException("Update download failed.")
+                restarted = true
+                part.delete()
+                continue
+            }
+            if (code !in 200..299) {
+                connection.disconnect()
+                throw IOException("Update download failed (HTTP $code).")
+            }
+            val append = existing > 0 && code == 206
+            if (existing > 0 && !append) part.delete()
+            val baseLength = if (append) existing else 0L
+            val total = connection.contentLengthLong.takeIf { it > 0 }?.let { baseLength + it } ?: update.size
+            try {
+                connection.inputStream.use { input ->
+                    FileOutputStream(part, append).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var done = baseLength
+                        var lastReport = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            done += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport >= 400) {
+                                lastReport = now
+                                onProgress(done, total)
+                            }
+                        }
+                        output.flush()
+                        onProgress(done, total)
+                    }
+                }
+            } finally {
+                connection.disconnect()
+            }
+            return
+        }
+    }
+
+    private fun onUpdateReady(update: UpdateInfo, apk: File) {
+        if (!apk.isFile) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            showUpdateStatus("Allow install permission for automatic updates →")
+        } else {
+            showUpdateStatus("Update ${update.versionName} ready")
+        }
+        maybeLaunchUpdateInstaller()
+    }
+
+    private fun maybeLaunchUpdateInstaller() {
+        val update = pendingUpdate ?: return
+        if (!isForeground || isFinishing || isDestroyed) return
+        if (fetching || downloading || fullScreenShowing) return
+        val apk = updateApkFile(update)
+        if (!apk.isFile) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            showUpdateStatus("Allow install permission for automatic updates →")
+            maybeAskInstallPermissionOnce()
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastFullScreenAdShownAt < AD_INSTALLER_QUIET_MS) {
+            showUpdateStatus("Update ${update.versionName} ready — tap to install")
+            return
+        }
+        if (lastInstallPromptCode == update.versionCode &&
+            now - lastInstallPromptAt < INSTALL_PROMPT_COOLDOWN_MS
+        ) {
+            showUpdateStatus("Update ${update.versionName} ready — tap to install")
+            return
+        }
+        launchUpdateInstaller(update, apk)
+    }
+
+    private fun maybeAskInstallPermissionOnce() {
+        if (isFinishing || isDestroyed) return
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_INSTALL_PERMISSION_ASKED, false)) return
+        prefs.edit().putBoolean(KEY_INSTALL_PERMISSION_ASKED, true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Turn on automatic updates")
+            .setMessage(
+                "Android needs permission to install clippull updates. " +
+                    "Tap Allow, then turn on \"Allow from this source\". " +
+                    "After that, updates download and open the installer automatically.",
+            )
+            .setPositiveButton("Allow") { _, _ -> openInstallPermissionSettings() }
+            .setNegativeButton("Later") { _, _ -> }
             .show()
     }
 
-    private fun openUpdateUrl(url: String) {
-        val parsed = Uri.parse(url)
-        val scheme = parsed.scheme?.lowercase()
-        if (scheme != "https" && scheme != "http") return
+    private fun openInstallPermissionSettings() {
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, parsed))
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
         } catch (_: Exception) {
-            Toast.makeText(this, "Could not open the update link", Toast.LENGTH_SHORT).show()
+            try {
+                startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(
+                    this,
+                    "Open Settings and allow installs for clippull",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
 
-    private val updateRetryRunnable = Runnable { maybeShowUpdateDialog() }
+    private fun launchUpdateInstaller(update: UpdateInfo, apk: File) {
+        val uri = try {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+        } catch (_: Exception) {
+            showUpdateStatus("Update ${update.versionName} ready — tap to install")
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            val now = System.currentTimeMillis()
+            lastInstallPromptAt = now
+            lastInstallPromptCode = update.versionCode
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_INSTALL_PROMPT_AT, now)
+                .putInt(KEY_INSTALL_PROMPT_CODE, update.versionCode)
+                .apply()
+            showUpdateStatus("Opening installer for clippull ${update.versionName}…")
+            startActivity(intent)
+        } catch (_: Exception) {
+            showUpdateStatus("Update ${update.versionName} ready — tap to install")
+        }
+    }
+
+    private fun handleUpdateViewClick() {
+        val update = pendingUpdate ?: return
+        val apk = updateApkFile(update)
+        if (!packageManager.canRequestPackageInstalls()) {
+            openInstallPermissionSettings()
+            return
+        }
+        if (apk.isFile) {
+            lastInstallPromptCode = 0
+            lastInstallPromptAt = 0L
+            launchUpdateInstaller(update, apk)
+        } else if (!updateDownloading) {
+            if (isOnMeteredNetwork()) allowMeteredUpdate = true
+            scheduleUpdateTick(0L)
+        }
+    }
+
+    private fun showUpdateStatus(message: String?) {
+        runOnUiThread {
+            if (!::updateView.isInitialized) return@runOnUiThread
+            if (message.isNullOrBlank()) {
+                updateView.visibility = View.GONE
+            } else {
+                updateView.text = message
+                updateView.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyUpdateApk(file: File, update: UpdateInfo): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        if (update.size > 0L && file.length() != update.size) return false
+        if (update.sha256.isNotBlank() &&
+            !sha256Hex(file).equals(update.sha256, ignoreCase = true)
+        ) {
+            return false
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val archive = packageManager.getPackageArchiveInfo(file.absolutePath, flags) ?: return false
+        if (archive.packageName != packageName) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (archive.longVersionCode != update.versionCode.toLong()) return false
+            val archiveSigners = archive.signingInfo?.apkContentsSigners ?: return false
+            val current = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingInfo?.apkContentsSigners ?: return false
+            return signersMatch(archiveSigners, current)
+        }
+        if (archive.versionCode != update.versionCode) return false
+        val archiveSigners = archive.signatures ?: return false
+        val current = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            .signatures ?: return false
+        return signersMatch(archiveSigners, current)
+    }
+
+    private fun signersMatch(archive: Array<Signature>, current: Array<Signature>): Boolean {
+        if (archive.isEmpty() || current.isEmpty()) return false
+        return archive.any { candidate ->
+            val bytes = candidate.toByteArray()
+            current.any { it.toByteArray().contentEquals(bytes) }
+        }
+    }
+
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { byte ->
+            (byte.toInt() and 0xFF).toString(16).padStart(2, '0')
+        }
+    }
 
     // ---- Consent (Google UMP) + SDK init ------------------------------------
 
@@ -1197,6 +1649,7 @@ class MainActivity : Activity() {
         appOpenEligible = false
         fullScreenShowing = true
         wentBackgroundAt = 0L
+        lastFullScreenAdShownAt = now
         lastAppOpenShownAt = now
         getSharedPreferences(PREFS, MODE_PRIVATE)
             .edit()
@@ -1255,6 +1708,7 @@ class MainActivity : Activity() {
         }
         interstitialAd = null
         lastInterstitialShownAt = now
+        lastFullScreenAdShownAt = now
         fullScreenShowing = true
         wentBackgroundAt = 0L
 
@@ -1315,6 +1769,7 @@ class MainActivity : Activity() {
         rewardedCallback = callback
         fullScreenShowing = true
         wentBackgroundAt = 0L
+        lastFullScreenAdShownAt = System.currentTimeMillis()
 
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
@@ -1346,7 +1801,6 @@ class MainActivity : Activity() {
     private fun endFullScreen() {
         fullScreenShowing = false
         wentBackgroundAt = 0L
-        maybeShowUpdateDialog()
     }
 
     // ---- Lifecycle ----------------------------------------------------------
@@ -1378,7 +1832,7 @@ class MainActivity : Activity() {
         wentBackgroundAt = 0L
         maybeShowAppOpen()
         if (returning) maybeCheckForUpdates()
-        maybeShowUpdateDialog()
+        maybeLaunchUpdateInstaller()
     }
 
     override fun onDestroy() {
@@ -1391,27 +1845,30 @@ class MainActivity : Activity() {
         val versionCode: Int,
         val versionName: String,
         val apkUrl: String,
+        val sha256: String = "",
+        val size: Long = 0L,
     )
 
     companion object {
         private const val PREFS = "settings"
         private const val KEY_APP_OPEN_SHOWN_AT = "app_open_shown_at"
-        private const val KEY_UPDATE_PROMPT_AT = "update_prompt_at"
-        private const val KEY_UPDATE_PROMPT_CODE = "update_prompt_code"
-        private const val KEY_YTDLP_UPDATE_AT = "ytdlp_update_at"
+        private const val KEY_INSTALL_PROMPT_AT = "install_prompt_at"
+        private const val KEY_INSTALL_PROMPT_CODE = "install_prompt_code"
+        private const val KEY_INSTALL_PERMISSION_ASKED = "install_permission_asked"
 
         private const val ENGINE_STARTING = "Preparing downloader…"
-
-        private const val YTDLP_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000L
 
         private const val UPDATE_MANIFEST_URL =
             "https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-version.json"
         private const val UPDATE_APK_URL =
             "https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-android.apk"
-        private const val UPDATE_CHECK_START_DELAY_MS = 3000L
+        private const val UPDATE_CHECK_START_DELAY_MS = 2500L
         private const val UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
-        private const val UPDATE_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000L
-        private const val UPDATE_PROMPT_RETRY_MS = 4000L
+        private const val UPDATE_CHECK_RETRY_MS = 15 * 60 * 1000L
+        private const val UPDATE_DOWNLOAD_DELAY_MS = 5000L
+        private const val UPDATE_RETRY_MS = 5 * 60 * 1000L
+        private const val INSTALL_PROMPT_COOLDOWN_MS = 60 * 60 * 1000L
+        private const val AD_INSTALLER_QUIET_MS = 20_000L
 
         private const val RETRY_MS = 30_000L
         private const val INTERSTITIAL_DELAY_MS = 900L

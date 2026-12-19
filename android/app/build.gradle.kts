@@ -53,8 +53,8 @@ android {
         applicationId = "com.clippull.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 11
+        versionName = "1.10"
 
         ndk {
             // Native yt-dlp + ffmpeg payloads are ~50 MB per ABI.
@@ -110,6 +110,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.13.1")
     implementation("com.google.android.gms:play-services-ads:23.2.0")
     implementation("com.google.android.ump:user-messaging-platform:3.2.0")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")

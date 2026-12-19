@@ -119,9 +119,10 @@ social bars/popunders. See [ads/README.md](ads/README.md).
 ## Android app (native, AdMob)
 
 `android/` is a fully native Kotlin app — no WebView, no server and no tunnel
-needed. It runs yt-dlp + FFmpeg on the phone, fetches video info and downloads
-straight to `Downloads/clippull` with the real filename. The on-device yt-dlp
-binary refreshes itself from yt-dlp's GitHub releases at most once a day.
+needed. It runs yt-dlp + FFmpeg on the phone (bundled yt-dlp — no extra
+runtime download), fetches video info once and reuses it for the download,
+then saves straight to `Downloads/clippull` with the real filename, so bytes
+start flowing right after you tap **Download**.
 
 GitHub Actions builds it on every push that touches `android/` or the workflow
 and attaches the APK to the `android-latest` release:
@@ -164,13 +165,20 @@ back to Google's test unit.
 
 - **App changes** (`android/`): bump `versionCode` and `versionName` in
   `android/app/build.gradle.kts`, then push. Actions builds a
-  **release-signed** APK and publishes `clippull-version.json` + the APK to the
-  `android-latest` release. On launch (and after resuming, at most every 6h),
-  the app reads
-  `https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-version.json`;
-  if `versionCode` is newer it shows an **Update available** dialog (at most
-  once per 24h per version). **Update** opens the APK download in the browser,
-  and the install replaces the existing app because the signing key is stable.
+  **release-signed** APK and publishes `clippull-version.json` (with `sha256`
+  and size) + the APK to the `android-latest` release.
+- **Automatic updates in the app**: on launch and on resume (at most every 6h;
+  failed checks retry after 15 min) the app reads
+  `https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-version.json`.
+  If `versionCode` is newer, it downloads the APK in the background with
+  resume support and SHA-256 verification — automatically on Wi-Fi, never
+  silently on metered data (tap the update notice to download over mobile
+  data) — then checks the package name, version code and signing certificate
+  match before opening Android's system installer. If the one-time
+  **Install unknown apps** permission is missing, the app explains it once and
+  links to the toggle. After the permission is granted, later updates install
+  with just Android's normal Install confirmation. No repeated "Update
+  available" dialogs.
 - **Web app changes** (`frontend/`, `backend/`): served immediately by the local
   server for browser visitors; the Android app does not load the website.
 
@@ -187,7 +195,7 @@ downloads through MediaStore into `Downloads/clippull`.
 
 See [DEPLOY.md](DEPLOY.md) for the website's live setup: this machine's backend
 and a free Cloudflare quick tunnel, started with `./start.sh`. The Android app
-(v1.9+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
+(v1.10+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
 depend on this server or tunnel at all. Browsers use the URL printed by
 `./start.sh`.
 

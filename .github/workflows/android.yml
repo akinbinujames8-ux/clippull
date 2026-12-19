@@ -61,8 +61,10 @@ jobs:
             echo "::error::Could not read versionCode/versionName from build.gradle.kts"
             exit 1
           fi
-          printf '{"versionCode":%s,"versionName":"%s","apkUrl":"https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-android.apk"}\n' \
-            "$VERSION_CODE" "$VERSION_NAME" > clippull-version.json
+          SHA256=$(sha256sum clippull-android.apk | awk '{print $1}')
+          SIZE=$(stat -c%s clippull-android.apk)
+          printf '{"versionCode":%s,"versionName":"%s","apkUrl":"https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-android.apk","sha256":"%s","size":%s}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" "$SHA256" "$SIZE" > clippull-version.json
           cat clippull-version.json
 
       - uses: actions/upload-artifact@v4
@@ -84,5 +86,7 @@ jobs:
 
           On-device yt-dlp + FFmpeg (no server or tunnel required).
           Install on Android 8+ (64-bit arm64-v8a; allow installs from unknown sources).
-          Existing installs receive this as an in-app update; the release key
-          lets it install over the previous version without uninstalling."
+          Existing installs auto-download new releases in the background, verify
+          the signature, and open Android's system installer. Grant clippull the
+          one-time \"Install unknown apps\" permission, then confirm Android's
+          Install prompt. Same release key, so no uninstall is needed."
