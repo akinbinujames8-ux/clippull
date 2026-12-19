@@ -48,6 +48,8 @@ AD_BOTTOM_FILE = os.getenv("AD_BOTTOM_FILE", "").strip()
 AD_GLOBAL_FILE = os.getenv("AD_GLOBAL_FILE", "").strip()
 ADS_TXT = os.getenv("ADS_TXT", "").strip()
 YTDLP_YOUTUBE_CLIENTS = os.getenv("YTDLP_YOUTUBE_CLIENTS", "").strip()
+YTDLP_PROXY = os.getenv("YTDLP_PROXY", "").strip()
+_proxy_state: dict[str, Any] = {"at": 0.0, "ok": False}
 
 
 def _env_int(name: str, default: int, low: int, high: int) -> int:
@@ -277,6 +279,28 @@ def _youtube_args(clients: str | None = None) -> dict[str, Any]:
     return {"extractor_args": {"youtube": {"player_client": values}}}
 
 
+def _proxy_available() -> bool:
+    """Use YTDLP_PROXY when its local port is listening (e.g. WARP on Render)."""
+    if not YTDLP_PROXY:
+        return False
+    now = time.monotonic()
+    if now - _proxy_state["at"] < 5.0:
+        return bool(_proxy_state["ok"])
+    ok = False
+    try:
+        parsed = urlparse(YTDLP_PROXY)
+        host = parsed.hostname
+        port = parsed.port or (1080 if "socks" in (parsed.scheme or "") else 8080)
+        if host:
+            with socket.create_connection((host, port), timeout=0.4):
+                ok = True
+    except OSError:
+        ok = False
+    _proxy_state["at"] = now
+    _proxy_state["ok"] = ok
+    return ok
+
+
 def _base_opts() -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
@@ -291,6 +315,8 @@ def _base_opts() -> dict[str, Any]:
         "windowsfilenames": True,
     }
     opts.update(_youtube_args())
+    if _proxy_available():
+        opts["proxy"] = YTDLP_PROXY
     if COOKIES_FILE and Path(COOKIES_FILE).is_file():
         opts["cookiefile"] = COOKIES_FILE
     if FFMPEG_PATH:
@@ -606,6 +632,7 @@ async def health() -> dict[str, Any]:
         "ok": True,
         "ffmpeg": FFMPEG_PATH is not None,
         "cookies": bool(COOKIES_FILE and Path(COOKIES_FILE).is_file()),
+        "proxy": _proxy_available(),
     }
 
 
