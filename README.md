@@ -121,8 +121,32 @@ social bars/popunders. See [ads/README.md](ads/README.md).
 `android/` is a fully native Kotlin app — no WebView, no server and no tunnel
 needed. It runs yt-dlp + FFmpeg on the phone (bundled yt-dlp — no extra
 runtime download), fetches video info once and reuses it for the download,
-then saves straight to `Downloads/clippull` with the real filename, so bytes
-start flowing right after you tap **Download**.
+then saves straight to `Downloads/clippull` (or a folder you pick) with the
+real filename, so bytes start flowing right after you tap **Download**.
+
+v1.11 adds:
+- **Save anywhere** — Android folder picker (`ACTION_OPEN_DOCUMENT_TREE`) for
+  a custom save folder, with automatic fallback to `Downloads/clippull`.
+- **Real download queue** — active/completed tabs, live percentage, speed and
+  remaining time, pause/resume/cancel/retry, and a foreground service so
+  downloads continue when the app is minimized. Dropped connections are
+  retried automatically and partial files resume.
+- **History & stats** — past links with Re-download, plus total files saved
+  and storage used.
+- **Built-in player, gallery & trimmer** — play downloads inside clippull,
+  browse them in a thumbnail gallery, trim a clip before saving or trim any
+  downloaded video with the bundled FFmpeg.
+- **Subtitles (.srt)** — pick a caption language on the result card.
+- **Share sheet intake** — share a link from YouTube/TikTok/Instagram/etc.
+  straight to clippull and it starts fetching; Pro can batch shared links.
+- **Size estimates, themes, onboarding & clear errors** — approximate size per
+  quality, Light/Dark/AMOLED black themes, copy-link tips per platform, and
+  friendly messages for private, region-locked or unsupported links.
+- **clippull Pro** — one-time in-app purchase (`clippull_pro`) that removes all
+  ads, unlocks HD/4K without rewarded ads, and enables batch downloads.
+- **Support & feedback** — report a broken link or request a platform from the
+  in-app support button (opens a pre-filled GitHub issue, or copies details
+  if no browser is available).
 
 GitHub Actions builds it on every push that touches `android/` or the workflow
 and attaches the APK to the `android-latest` release:
@@ -137,17 +161,27 @@ Install on Android 8+ (64-bit `arm64-v8a`; allow installs from unknown sources).
 
 | Format | Placement | Frequency |
 |---|---|---|
-| Adaptive banner | Fixed at the bottom, under the results | Always |
+| Adaptive banner | Fixed at the bottom, under the results | Always (hidden for Pro) |
 | App Open | Cold start, and return after 15s+ away | At most once per 15 min |
-| Interstitial | After a download is saved | At most once per 60s |
+| Rewarded interstitial | After a download is saved; earning the reward grants one free HD unlock | At most once per 60s; falls back to Interstitial if not loaded |
+| Interstitial | Fallback after a download is saved | At most once per 60s |
 | Rewarded | Opt-in to unlock HD (1080p+) | User-triggered |
 
-After **Fetch**, every available resolution is listed with its size (for
-example `1080×1920 video · ~13.5 MB · HD ad`), plus **Best quality (video)** and
-**Audio only (MP3)**. HD choices (1080p+) are labeled "· HD ad" and show one
-rewarded ad before downloading. Lower qualities and MP3 stay free. The app
-requests Google UMP consent before loading ads, so EEA/UK users get the
-required consent form.
+After **Fetch**, every available resolution is listed with its estimated size
+(for example `1080×1920 video · ~13.5 MB · HD ad`), plus **Best quality (video)**
+and **Audio only (MP3)**. HD choices (1080p+) are labeled "· HD ad" and show one
+rewarded ad before downloading. Lower qualities and MP3 stay free. A completed
+download may show the rewarded interstitial; finishing it adds a free HD unlock
+for a later download. The app requests Google UMP consent before loading ads,
+so EEA/UK users get the required consent form.
+
+**clippull Pro** (`clippull_pro`, one-time InApp product via Google Play
+Billing 7.1.1) removes banner and full-screen ads, bypasses the HD/4K rewarded
+gate, and unlocks batch downloads. Entitlement is cached locally for offline
+use and restored automatically from Google Play. Live purchases require the
+`clippull_pro` product to be created and activated in Play Console under
+`com.clippull.app`; a sideloaded GitHub APK shows a clear "billing isn't
+available" message instead of failing silently.
 
 AdMob IDs come from repository secrets at build time:
 
@@ -156,6 +190,7 @@ AdMob IDs come from repository secrets at build time:
 - Repository secret `ADMOB_APP_OPEN_ID` — App Open unit
 - Repository secret `ADMOB_INTERSTITIAL_ID` — Interstitial unit
 - Repository secret `ADMOB_REWARDED_ID` — Rewarded unit
+- Repository secret `ADMOB_REWARDED_INTERSTITIAL_ID` — Rewarded interstitial unit
 
 Create all units under the same AdMob app (package `com.clippull.app`), then
 re-run the **Android APK** workflow. If a secret is missing the build falls
@@ -189,13 +224,16 @@ Builds from v1.2 onward are release-signed; uninstall any earlier debug-signed
 APK once before installing v1.2.
 
 The app uses the native Android clipboard for **Paste** and writes finished
-downloads through MediaStore into `Downloads/clippull`.
+downloads through MediaStore into `Downloads/clippull` (or your chosen folder).
+On Android 13+ it asks once for notification permission to show download
+progress; on Android 8/9 it asks once for storage permission so files can be
+saved to Downloads.
 
 ## Hosting
 
 See [DEPLOY.md](DEPLOY.md) for the website's live setup: this machine's backend
 and a free Cloudflare quick tunnel, started with `./start.sh`. The Android app
-(v1.10+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
+(v1.11+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
 depend on this server or tunnel at all. Browsers use the URL printed by
 `./start.sh`.
 

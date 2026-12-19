@@ -38,6 +38,11 @@ val admobRewardedId = envOrProperty(
     "admobRewardedId",
     "ca-app-pub-3940256099942544/5224354917",
 )
+val admobRewardedInterstitialId = envOrProperty(
+    "ADMOB_REWARDED_INTERSTITIAL_ID",
+    "admobRewardedInterstitialId",
+    "ca-app-pub-3940256099942544/5354046379",
+)
 
 val keystorePath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
 val releaseKeystore = keystorePath.takeIf { it.isNotEmpty() }?.let { file(it) }?.takeIf { it.isFile }
@@ -53,8 +58,8 @@ android {
         applicationId = "com.clippull.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.10"
+        versionCode = 12
+        versionName = "1.11"
 
         ndk {
             // Native yt-dlp + ffmpeg payloads are ~50 MB per ABI.
@@ -66,6 +71,7 @@ android {
         buildConfigField("String", "ADMOB_APP_OPEN_ID", "\"${escaped(admobAppOpenId)}\"")
         buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${escaped(admobInterstitialId)}\"")
         buildConfigField("String", "ADMOB_REWARDED_ID", "\"${escaped(admobRewardedId)}\"")
+        buildConfigField("String", "ADMOB_REWARDED_INTERSTITIAL_ID", "\"${escaped(admobRewardedInterstitialId)}\"")
     }
 
     signingConfigs {
@@ -115,4 +121,6 @@ dependencies {
     implementation("com.google.android.ump:user-messaging-platform:3.2.0")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("com.android.billingclient:billing:7.1.1")
 }

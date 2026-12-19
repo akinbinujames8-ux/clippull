@@ -1,17 +1,17 @@
 package com.clippull.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaScannerConnection
@@ -19,10 +19,8 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
@@ -51,6 +49,8 @@ import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAd
+import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAdLoadCallback
 import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.FormError
@@ -66,21 +66,21 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.UUID
 
 class MainActivity : Activity() {
 
     // ---- Theme --------------------------------------------------------------
 
-    private val bgColor = 0xFF08090C.toInt()
-    private val panelColor = 0xFF12141A.toInt()
-    private val panelAltColor = 0xFF1A1D24.toInt()
-    private val lineColor = 0x18FFFFFF
-    private val textColor = 0xFFF2F4F0.toInt()
-    private val mutedColor = 0xFF8B918A.toInt()
-    private val accentColor = 0xFFB6FF4D.toInt()
-    private val accentInk = 0xFF101405.toInt()
-    private val dangerColor = 0xFFFF7A6B.toInt()
+    private lateinit var palette: Palette
+    private val bgColor get() = palette.bg
+    private val panelColor get() = palette.panel
+    private val panelAltColor get() = palette.panelAlt
+    private val lineColor get() = palette.line
+    private val textColor get() = palette.text
+    private val mutedColor get() = palette.muted
+    private val accentColor get() = palette.accent
+    private val accentInk get() = palette.accentInk
+    private val dangerColor get() = palette.danger
 
     // ---- Views --------------------------------------------------------------
 
@@ -88,10 +88,11 @@ class MainActivity : Activity() {
     private lateinit var urlInput: EditText
     private lateinit var pasteBtn: Button
     private lateinit var fetchBtn: Button
+    private lateinit var batchBtn: Button
     private lateinit var statusView: TextView
     private lateinit var errorView: TextView
     private lateinit var updateView: TextView
-    private lateinit var progressRow: LinearLayout
+    private lateinit var activeRow: LinearLayout
     private lateinit var progressBar: ProgressBar
     private lateinit var progressText: TextView
     private lateinit var resultCard: LinearLayout
@@ -100,7 +101,18 @@ class MainActivity : Activity() {
     private lateinit var metaView: TextView
     private lateinit var qualityList: LinearLayout
     private lateinit var hdNote: TextView
+    private lateinit var subtitleRow: TextView
+    private lateinit var trimRow: TextView
     private lateinit var downloadBtn: Button
+    private lateinit var proButton: Button
+    private lateinit var helpButton: Button
+    private lateinit var saveLocationView: TextView
+    private lateinit var statsFilesView: TextView
+    private lateinit var statsBytesView: TextView
+    private lateinit var downloadsBtn: Button
+    private lateinit var galleryBtn: Button
+    private lateinit var settingsBtn: Button
+    private lateinit var onboardingCard: LinearLayout
     private lateinit var adView: AdView
 
     // ---- Engine / content state --------------------------------------------
@@ -112,6 +124,11 @@ class MainActivity : Activity() {
         val isHd: Boolean,
     )
 
+    private data class SubtitleOption(
+        val code: String,
+        val label: String,
+    )
+
     private data class FetchedVideo(
         val title: String,
         val uploader: String,
@@ -119,16 +136,27 @@ class MainActivity : Activity() {
         val duration: Int,
         val thumbnailUrl: String?,
         val options: List<QualityOption>,
+        val subtitleOptions: List<SubtitleOption> = emptyList(),
         val infoFile: File? = null,
     )
 
     private var engineReady = false
     private var fetching = false
-    private var downloading = false
+    private var batchRunning = false
     private var currentUrl = ""
     private var currentInfoFile: File? = null
+    private var currentVideo: FetchedVideo? = null
     private var qualityOptions: List<QualityOption> = emptyList()
     private var selectedQualityIndex = 0
+    private var subtitleOptions: List<SubtitleOption> = emptyList()
+    private var subtitleChoice = -1
+    private var trimStartMs = -1L
+    private var trimEndMs = -1L
+    private var pendingAutoFetchUrl: String? = null
+    private var pendingBatchUrls: List<String>? = null
+    private var lastCompletionSeenAt = 0L
+    private var lastProState = false
+    private var folderPickerFailed = false
 
     // ---- Ads state ----------------------------------------------------------
 
@@ -139,9 +167,11 @@ class MainActivity : Activity() {
     private var appOpenAd: AppOpenAd? = null
     private var interstitialAd: InterstitialAd? = null
     private var rewardedAd: RewardedAd? = null
+    private var rewardedInterstitialAd: RewardedInterstitialAd? = null
     private var loadingAppOpen = false
     private var loadingInterstitial = false
     private var loadingRewarded = false
+    private var loadingRewardedInterstitial = false
 
     private var fullScreenShowing = false
     private var rewardedEarned = false
@@ -165,28 +195,43 @@ class MainActivity : Activity() {
     private var lastInstallPromptCode = 0
 
     private val handler = Handler(Looper.getMainLooper())
+    private val downloadListener = DownloadManager.Listener {
+        if (!isFinishing && !isDestroyed) refreshMainState()
+    }
 
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        palette = AppTheme.palette(ThemeMode.from(this))
+        AppTheme.applyWindow(this, palette)
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         lastAppOpenShownAt = prefs.getLong(KEY_APP_OPEN_SHOWN_AT, 0L)
         lastInstallPromptAt = prefs.getLong(KEY_INSTALL_PROMPT_AT, 0L)
         lastInstallPromptCode = prefs.getInt(KEY_INSTALL_PROMPT_CODE, 0)
+        lastCompletionSeenAt = System.currentTimeMillis()
+
+        DownloadManager.init(applicationContext)
+        ProManager.init(applicationContext)
+        lastProState = ProManager.isPro(this)
 
         buildUi()
         initEngine()
-        gatherConsent()
+        ensureLegacyStoragePermission()
+        if (!ProManager.isPro(this)) gatherConsent()
         cleanupOldUpdateFiles()
+        updateSaveLocationUi()
+        refreshMainState()
+        applySharedIntent(intent)
+        if (!prefs.getBoolean(PrefsKeys.ONBOARDING_SEEN, false)) {
+            onboardingCard.visibility = View.VISIBLE
+        }
         handler.postDelayed({
             if (!isFinishing && !isDestroyed) maybeCheckForUpdates()
         }, UPDATE_CHECK_START_DELAY_MS)
     }
 
-    // ---- UI construction ----------------------------------------------------
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    // ---- UI helpers ---------------------------------------------------------
 
     private fun rounded(color: Int, radiusDp: Int, strokeColor: Int? = null): GradientDrawable =
         GradientDrawable().apply {
@@ -196,24 +241,24 @@ class MainActivity : Activity() {
             if (strokeColor != null) setStroke(dp(1), strokeColor)
         }
 
-    private fun styledButton(label: String, primary: Boolean): Button =
+    private fun styledButton(label: String, primary: Boolean, compact: Boolean = false): Button =
         Button(this).apply {
             text = label
             isAllCaps = false
-            textSize = 15f
+            textSize = if (compact) 12f else 15f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(if (primary) accentInk else textColor)
             background = if (primary) {
-                rounded(accentColor, 12)
+                rounded(accentColor, if (compact) 10 else 12)
             } else {
-                rounded(panelColor, 12, lineColor)
+                rounded(panelColor, if (compact) 10 else 12, lineColor)
             }
             stateListAnimator = null
-            minHeight = dp(46)
-            minimumHeight = dp(46)
+            minHeight = dp(if (compact) 36 else 46)
+            minimumHeight = dp(if (compact) 36 else 46)
             minWidth = 0
             minimumWidth = 0
-            setPadding(dp(14), 0, dp(14), 0)
+            setPadding(dp(if (compact) 10 else 14), 0, dp(if (compact) 10 else 14), 0)
         }
 
     private fun label(text: String, sizeSp: Float, color: Int, bold: Boolean = false): TextView =
@@ -227,6 +272,23 @@ class MainActivity : Activity() {
     private fun lineParams(width: Int, height: Int, topMarginDp: Int = 0): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(width, height).apply { topMargin = dp(topMarginDp) }
 
+    private fun statColumn(value: String, caption: String, valueView: (TextView) -> Unit): LinearLayout {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val valueLabel = label(value, 20f, textColor, bold = true)
+        column.addView(valueLabel)
+        column.addView(
+            label(caption, 11f, mutedColor).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, dp(2), 0, 0)
+            },
+        )
+        valueView(valueLabel)
+        return column
+    }
+
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -239,16 +301,94 @@ class MainActivity : Activity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(24))
+            setPadding(dp(20), dp(20), dp(20), dp(24))
         }
 
-        content.addView(label("clippull", 30f, textColor, bold = true))
+        // Header row: brand + Go Pro + help
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            label("clippull", 30f, textColor, bold = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        proButton = styledButton(if (lastProState) "PRO ✓" else "Go Pro", primary = lastProState, compact = true).apply {
+            setOnClickListener { showProDialog() }
+        }
+        header.addView(
+            proButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = dp(8)
+            },
+        )
+        helpButton = styledButton("?", primary = false, compact = true).apply {
+            setOnClickListener { showOnboardingDialog() }
+        }
+        header.addView(helpButton)
+        content.addView(header)
+
         content.addView(
             label("grab the clip. skip the watermark.", 14f, mutedColor).apply {
-                setPadding(0, dp(4), 0, 0)
+                setPadding(0, dp(2), 0, 0)
             },
         )
 
+        saveLocationView = label("", 12f, mutedColor).apply {
+            setPadding(0, dp(10), 0, 0)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showSaveLocationDialog() }
+        }
+        content.addView(saveLocationView)
+
+        // Stats + quick actions card
+        val statsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(panelColor, 16, lineColor)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val statsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        statsRow.addView(
+            statColumn("0", "Files saved") { statsFilesView = it },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        statsRow.addView(
+            statColumn("0 B", "Storage used") { statsBytesView = it },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        statsCard.addView(statsRow)
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        downloadsBtn = styledButton("Downloads", primary = false).apply {
+            textSize = 13f
+            minHeight = dp(38)
+            minimumHeight = dp(38)
+            setOnClickListener { openDownloads() }
+        }
+        galleryBtn = styledButton("Gallery", primary = false).apply {
+            textSize = 13f
+            minHeight = dp(38)
+            minimumHeight = dp(38)
+            setOnClickListener { startActivity(Intent(this@MainActivity, GalleryActivity::class.java)) }
+        }
+        settingsBtn = styledButton("Settings", primary = false).apply {
+            textSize = 13f
+            minHeight = dp(38)
+            minimumHeight = dp(38)
+            setOnClickListener { showSettingsDialog() }
+        }
+        quickRow.addView(downloadsBtn, weightedParams(1f, 8))
+        quickRow.addView(galleryBtn, weightedParams(1f, 8))
+        quickRow.addView(settingsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        statsCard.addView(quickRow)
+        content.addView(statsCard, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12))
+
+        // Link input
         urlInput = EditText(this).apply {
             hint = "Paste a video link (YouTube, TikTok, Instagram…)"
             textSize = 15f
@@ -260,7 +400,7 @@ class MainActivity : Activity() {
             background = rounded(panelColor, 14, lineColor)
             setPadding(dp(14), dp(14), dp(14), dp(14))
         }
-        content.addView(urlInput, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 18))
+        content.addView(urlInput, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 14))
 
         val buttonRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -273,23 +413,26 @@ class MainActivity : Activity() {
             isEnabled = false
             alpha = 0.55f
         }
-        buttonRow.addView(
-            pasteBtn,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(10)
-            },
-        )
+        buttonRow.addView(pasteBtn, weightedParams(1f, 10))
         buttonRow.addView(
             fetchBtn,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f),
         )
         content.addView(buttonRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10))
 
+        batchBtn = styledButton("Batch download multiple links (Pro)", primary = false).apply {
+            textSize = 13f
+            minHeight = dp(38)
+            minimumHeight = dp(38)
+            setOnClickListener { handleBatchClick() }
+        }
+        content.addView(batchBtn, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
+
         statusView = label(ENGINE_STARTING, 15f, textColor).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.VISIBLE
         }
-        content.addView(statusView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 18))
+        content.addView(statusView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16))
 
         errorView = label("", 14f, dangerColor).apply {
             visibility = View.GONE
@@ -302,22 +445,69 @@ class MainActivity : Activity() {
         }
         content.addView(updateView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
 
-        progressRow = LinearLayout(this).apply {
+        // Active download summary (tap to open Downloads)
+        activeRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            background = rounded(panelColor, 14, lineColor)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openDownloads() }
         }
+        activeRow.addView(label("Download queue", 12f, mutedColor, bold = true))
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = false
             max = 100
             progress = 0
             progressTintList = ColorStateList.valueOf(accentColor)
-            progressBackgroundTintList = ColorStateList.valueOf(0x33FFFFFF)
+            progressBackgroundTintList = ColorStateList.valueOf(palette.track)
         }
-        progressText = label("", 13f, mutedColor)
-        progressRow.addView(progressBar, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        progressRow.addView(progressText, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 6))
-        content.addView(progressRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 14))
+        activeRow.addView(progressBar, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
+        progressText = label("", 13f, textColor)
+        activeRow.addView(progressText, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 6))
+        content.addView(activeRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12))
 
+        // Onboarding tip card
+        onboardingCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(palette.selectedBg, 14, accentColor)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            visibility = View.GONE
+        }
+        onboardingCard.addView(label("New here? Copy a link in one tap", 14f, textColor, bold = true))
+        onboardingCard.addView(
+            label(
+                "YouTube · TikTok · X · Reddit · Pinterest:\nShare → Copy link\nInstagram · Facebook:\n⋮ or ⋯ → Copy link\nAny app: Share → clippull",
+                12f,
+                mutedColor,
+            ).apply { setPadding(0, dp(6), 0, 0) },
+        )
+        val onboardingButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        onboardingButtons.addView(
+            styledButton("See all tips", primary = false, compact = true).apply {
+                setOnClickListener { showOnboardingDialog() }
+            },
+            weightedParams(1f, 8),
+        )
+        onboardingButtons.addView(
+            styledButton("Got it", primary = true, compact = true).apply {
+                setOnClickListener {
+                    onboardingCard.visibility = View.GONE
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(PrefsKeys.ONBOARDING_SEEN, true)
+                        .apply()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        onboardingCard.addView(onboardingButtons)
+        content.addView(onboardingCard, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12))
+
+        // Result card
         resultCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(panelColor, 18, lineColor)
@@ -344,9 +534,7 @@ class MainActivity : Activity() {
         resultCard.addView(metaView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4))
 
         resultCard.addView(
-            label("Video quality", 13f, mutedColor, bold = true).apply {
-                setPadding(0, 0, 0, 0)
-            },
+            label("Video quality · estimated size", 13f, mutedColor, bold = true),
             lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16),
         )
         qualityList = LinearLayout(this).apply {
@@ -362,19 +550,44 @@ class MainActivity : Activity() {
         }
         resultCard.addView(hdNote, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4))
 
+        subtitleRow = label("", 13f, textColor, bold = true).apply {
+            background = rounded(panelAltColor, 12, lineColor)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showSubtitleDialog() }
+        }
+        resultCard.addView(subtitleRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10))
+
+        trimRow = label("", 13f, textColor, bold = true).apply {
+            background = rounded(panelAltColor, 12, lineColor)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showTrimRangeDialog() }
+        }
+        resultCard.addView(trimRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
+
         downloadBtn = styledButton("Download", primary = true).apply {
             isEnabled = false
             setOnClickListener { handleDownloadClick() }
         }
-        val dlParams = lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12)
-        resultCard.addView(downloadBtn, dlParams)
+        resultCard.addView(
+            downloadBtn,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12),
+        )
 
-        content.addView(resultCard, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 18))
+        content.addView(resultCard, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16))
 
+        val supportBtn = styledButton("Report a broken link · Request a platform", primary = false).apply {
+            textSize = 13f
+            setOnClickListener { showSupportDialog() }
+        }
+        content.addView(supportBtn, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 18))
         content.addView(
-            label("Files are saved to Downloads/clippull on this device.", 12f, mutedColor).apply {
+            label("clippull v${BuildConfig.VERSION_NAME} · native Android app · on-device downloads", 11f, mutedColor).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, dp(22), 0, dp(6))
+                setPadding(0, dp(12), 0, dp(4))
             },
         )
 
@@ -384,13 +597,15 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
         )
 
-        adView = AdView(this).apply {
-            adUnitId = BuildConfig.ADMOB_BANNER_ID
+        if (!lastProState) {
+            adView = AdView(this).apply {
+                adUnitId = BuildConfig.ADMOB_BANNER_ID
+            }
+            root.addView(
+                adView,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
         }
-        root.addView(
-            adView,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-        )
 
         setContentView(root)
     }
@@ -404,7 +619,7 @@ class MainActivity : Activity() {
                 YoutubeDL.getInstance().init(applicationContext)
                 FFmpeg.getInstance().init(applicationContext)
             } catch (error: Exception) {
-                failure = "Downloader failed to start: ${cleanError(error)}"
+                failure = "Downloader failed to start: ${friendlyError(error)}"
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -413,6 +628,7 @@ class MainActivity : Activity() {
                     fetchBtn.isEnabled = true
                     fetchBtn.alpha = 1f
                     if (statusView.text == ENGINE_STARTING) statusView.visibility = View.GONE
+                    runPendingSharedActions()
                 } else {
                     fetchBtn.isEnabled = false
                     fetchBtn.alpha = 0.55f
@@ -423,11 +639,109 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    // ---- Shared links (Android Share sheet) ---------------------------------
+
+    private fun applySharedIntent(intent: Intent?) {
+        if (intent == null) return
+        val urls = mutableListOf<String>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                var text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+                if (text.isBlank()) {
+                    text = intent.clipData?.let { clip ->
+                        if (clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString().orEmpty() else ""
+                    }.orEmpty()
+                }
+                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+                urls.addAll(extractUrls("$text $subject"))
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                intent.getStringArrayListExtra(Intent.EXTRA_TEXT)
+                    ?.forEach { urls.addAll(extractUrls(it)) }
+                intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT)
+                    ?.forEach { urls.addAll(extractUrls(it?.toString().orEmpty())) }
+                intent.clipData?.let { clip ->
+                    for (index in 0 until clip.itemCount) {
+                        clip.getItemAt(index).coerceToText(this)?.toString()?.let {
+                            urls.addAll(extractUrls(it))
+                        }
+                    }
+                }
+            }
+            else -> return
+        }
+        val unique = urls.distinct().take(25)
+        if (unique.isEmpty()) {
+            if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                Toast.makeText(this, "No video link found in the shared text", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        handleSharedUrls(unique)
+    }
+
+    private fun handleSharedUrls(urls: List<String>) {
+        if (urls.isEmpty()) return
+        if (urls.size == 1) {
+            urlInput.setText(urls[0])
+            urlInput.setSelection(urls[0].length)
+            if (engineReady) {
+                handleFetch()
+            } else {
+                pendingAutoFetchUrl = urls[0]
+                setStatus("Preparing downloader…")
+            }
+            return
+        }
+        if (ProManager.isPro(this)) {
+            if (engineReady) {
+                startBatch(urls)
+            } else {
+                pendingBatchUrls = urls
+                setStatus("Preparing downloader…")
+            }
+        } else {
+            urlInput.setText(urls[0])
+            urlInput.setSelection(urls[0].length)
+            if (engineReady) handleFetch() else pendingAutoFetchUrl = urls[0]
+            showProUpsell("Batch downloads are part of clippull Pro. Unlock once to fetch and queue multiple links at the same time. The first shared link was filled in for you.")
+        }
+    }
+
+    private fun runPendingSharedActions() {
+        val batch = pendingBatchUrls
+        if (batch != null) {
+            pendingBatchUrls = null
+            startBatch(batch)
+            return
+        }
+        val single = pendingAutoFetchUrl
+        if (single != null) {
+            pendingAutoFetchUrl = null
+            urlInput.setText(single)
+            handleFetch()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applySharedIntent(intent)
+    }
+
     // ---- Fetching video info ------------------------------------------------
 
     private fun extractUrl(text: String): String {
         val match = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE).find(text)
         return if (match != null) match.value.trimEnd(')', ',', '.', ';', '!', '?') else text.trim()
+    }
+
+    private fun extractUrls(text: String): List<String> {
+        return Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE).findAll(text)
+            .map { it.value.trimEnd(')', ',', '.', ';', '!', '?', '"', '\'') }
+            .filter { it.length > 8 }
+            .toList()
     }
 
     private fun readClipboardText(): String {
@@ -438,6 +752,14 @@ class MainActivity : Activity() {
             clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        } catch (_: Exception) {
         }
     }
 
@@ -462,9 +784,20 @@ class MainActivity : Activity() {
 
     private fun saveInfoJson(raw: String): File? = try {
         val dir = File(cacheDir, "ytdlp-info").apply { mkdirs() }
-        File(dir, "info-${System.currentTimeMillis()}.json").apply { writeText(raw) }
+        File(dir, "info-${System.currentTimeMillis()}-${System.nanoTime() % 100000}.json").apply { writeText(raw) }
     } catch (_: Exception) {
         null
+    }
+
+    private fun dumpJsonFor(url: String): String {
+        val request = YoutubeDLRequest(url)
+        request.addOption("--no-playlist")
+        request.addOption("--no-warnings")
+        request.addOption("--dump-json")
+        request.addOption("--cache-dir", ytdlpCacheDir().absolutePath)
+        request.addOption("--socket-timeout", 20)
+        val response = YoutubeDL.getInstance().execute(request, "info-${System.nanoTime()}") { _, _, _ -> }
+        return extractJsonPayload(response.out)
     }
 
     private fun handleFetch() {
@@ -488,14 +821,7 @@ class MainActivity : Activity() {
 
         Thread {
             val outcome = runCatching {
-                val request = YoutubeDLRequest(url)
-                request.addOption("--no-playlist")
-                request.addOption("--no-warnings")
-                request.addOption("--dump-json")
-                request.addOption("--cache-dir", ytdlpCacheDir().absolutePath)
-                request.addOption("--socket-timeout", 20)
-                val response = YoutubeDL.getInstance().execute(request, "info-${System.nanoTime()}") { _, _, _ -> }
-                val raw = extractJsonPayload(response.out)
+                val raw = dumpJsonFor(url)
                 parseVideoInfo(JSONObject(raw)).copy(infoFile = saveInfoJson(raw))
             }
             runOnUiThread {
@@ -505,7 +831,7 @@ class MainActivity : Activity() {
                 fetchBtn.alpha = if (engineReady) 1f else 0.55f
                 setStatus(null)
                 outcome.onSuccess { video -> renderInfo(url, video) }
-                    .onFailure { showError(cleanError(it)) }
+                    .onFailure { showError(friendlyError(it)) }
                 if (pendingUpdate != null) scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
             }
         }.start()
@@ -582,10 +908,11 @@ class MainActivity : Activity() {
         }
 
         val hdAvailable = heights.any { it >= HD_MIN_HEIGHT }
+        val bestEstimate = sizes.values.maxOrNull() ?: formatSize(json).takeIf { it > 0 } ?: 0L
         val options = mutableListOf<QualityOption>()
         options.add(
             QualityOption(
-                label = "Best quality (video)" + if (hdAvailable) " · HD ad" else "",
+                label = "Best quality (video)" + if (bestEstimate > 0) " · ~${formatBytes(bestEstimate)}" else "",
                 kind = "best",
                 height = null,
                 isHd = hdAvailable,
@@ -597,14 +924,21 @@ class MainActivity : Activity() {
             val label = buildString {
                 append(if (width > 0) "${width}×${height} video" else "${height}p video")
                 if (size > 0) append(" · ~${formatBytes(size)}")
-                if (height >= HD_MIN_HEIGHT) append(" · HD ad")
             }
             options.add(QualityOption(label, "video", height, height >= HD_MIN_HEIGHT))
         }
         if (hasAudio || heights.isNotEmpty()) {
-            options.add(QualityOption("Audio only (MP3)", "audio", null, false))
+            options.add(
+                QualityOption(
+                    label = "Audio only (MP3)" + if (bestAudioSize > 0) " · ~${formatBytes(bestAudioSize)}" else "",
+                    kind = "audio",
+                    height = null,
+                    isHd = false,
+                ),
+            )
         }
 
+        val subtitles = parseSubtitleOptions(json)
         return FetchedVideo(
             title = title,
             uploader = uploader,
@@ -612,7 +946,83 @@ class MainActivity : Activity() {
             duration = duration,
             thumbnailUrl = thumbnailUrl,
             options = options,
+            subtitleOptions = subtitles,
         )
+    }
+
+    private fun parseSubtitleOptions(json: JSONObject): List<SubtitleOption> {
+        val manualCodes = json.optJSONObject("subtitles")
+            ?.keys()?.asSequence()?.filter { it != "live_chat" }?.toList().orEmpty()
+        val autoCodes = json.optJSONObject("automatic_captions")
+            ?.keys()?.asSequence()?.filter { it != "live_chat" && it !in manualCodes }?.toList().orEmpty()
+        val preferred = compareBy<String> { if (it == "en" || it.startsWith("en-")) 0 else 1 }.thenBy { it }
+        val ordered = manualCodes.sortedWith(preferred) + autoCodes.sortedWith(preferred)
+        return ordered.distinct().take(40).map { code ->
+            SubtitleOption(
+                code = code,
+                label = languageLabel(code) + if (code in manualCodes) "" else " (auto)",
+            )
+        }
+    }
+
+    private fun languageLabel(code: String): String {
+        val parts = code.split("-")
+        val base = parts[0].lowercase(Locale.US)
+        val name = when (base) {
+            "en" -> "English"
+            "es" -> "Spanish"
+            "fr" -> "French"
+            "de" -> "German"
+            "it" -> "Italian"
+            "pt" -> "Portuguese"
+            "ru" -> "Russian"
+            "ja" -> "Japanese"
+            "ko" -> "Korean"
+            "zh" -> "Chinese"
+            "ar" -> "Arabic"
+            "hi" -> "Hindi"
+            "bn" -> "Bengali"
+            "ur" -> "Urdu"
+            "id" -> "Indonesian"
+            "ms" -> "Malay"
+            "tr" -> "Turkish"
+            "vi" -> "Vietnamese"
+            "th" -> "Thai"
+            "pl" -> "Polish"
+            "nl" -> "Dutch"
+            "uk" -> "Ukrainian"
+            "sv" -> "Swedish"
+            "el" -> "Greek"
+            "he" -> "Hebrew"
+            "fa" -> "Persian"
+            "ta" -> "Tamil"
+            "te" -> "Telugu"
+            "mr" -> "Marathi"
+            "gu" -> "Gujarati"
+            "kn" -> "Kannada"
+            "ml" -> "Malayalam"
+            "pa" -> "Punjabi"
+            "fil" -> "Filipino"
+            "ro" -> "Romanian"
+            "cs" -> "Czech"
+            "hu" -> "Hungarian"
+            "fi" -> "Finnish"
+            "da" -> "Danish"
+            "no" -> "Norwegian"
+            "nb" -> "Norwegian"
+            "bg" -> "Bulgarian"
+            "hr" -> "Croatian"
+            "sr" -> "Serbian"
+            "sk" -> "Slovak"
+            "sl" -> "Slovenian"
+            "lt" -> "Lithuanian"
+            "lv" -> "Latvian"
+            "et" -> "Estonian"
+            "sw" -> "Swahili"
+            else -> base.uppercase(Locale.US)
+        }
+        val region = parts.drop(1).joinToString("-").uppercase(Locale.US)
+        return if (region.isNotBlank()) "$name ($region)" else name
     }
 
     private fun formatSize(format: JSONObject): Long {
@@ -621,26 +1031,29 @@ class MainActivity : Activity() {
         return format.optLong("filesize_approx", 0L).coerceAtLeast(0L)
     }
 
-    private fun formatBytes(bytes: Long): String {
-        if (bytes <= 0) return ""
-        val kb = bytes / 1024.0
-        if (kb < 1024) return "${kb.toInt().coerceAtLeast(1)} KB"
-        val mb = kb / 1024.0
-        if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
-        return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    private fun formatBytes(bytes: Long): String = MediaPublisher.formatBytes(bytes)
+
+    // ---- Result card / quality / options ------------------------------------
+
+    private fun optionSuffix(option: QualityOption): String {
+        if (!option.isHd) return ""
+        return if (ProManager.isPro(this)) " · HD/4K" else " · HD ad"
     }
 
+    private fun optionDisplayLabel(option: QualityOption): String = option.label + optionSuffix(option)
+
     private fun renderQualityOptions() {
+        if (!::qualityList.isInitialized) return
         qualityList.removeAllViews()
         qualityOptions.forEachIndexed { index, option ->
             val selected = index == selectedQualityIndex
             val row = TextView(this).apply {
-                text = (if (selected) "● " else "○ ") + option.label
+                text = (if (selected) "● " else "○ ") + optionDisplayLabel(option)
                 textSize = 14f
                 setTextColor(if (selected) accentColor else textColor)
                 typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
                 background = rounded(
-                    if (selected) 0x1FB6FF4D else panelAltColor,
+                    if (selected) palette.selectedBg else panelAltColor,
                     12,
                     if (selected) accentColor else lineColor,
                 )
@@ -667,9 +1080,23 @@ class MainActivity : Activity() {
     private fun renderInfo(url: String, video: FetchedVideo) {
         currentUrl = url
         currentInfoFile = video.infoFile
+        currentVideo = video
         qualityOptions = video.options
         selectedQualityIndex = 0
-        hdNote.visibility = if (optionsHaveHd()) View.VISIBLE else View.GONE
+        subtitleOptions = video.subtitleOptions
+        trimStartMs = -1L
+        trimEndMs = -1L
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        subtitleChoice = if (subtitleOptions.isNotEmpty() && prefs.getBoolean(PrefsKeys.SUBTITLES_ENABLED, false)) {
+            subtitleOptions.indexOfFirst { it.code == "en" || it.code.startsWith("en-") }.let {
+                if (it >= 0) it else 0
+            }
+        } else {
+            -1
+        }
+        updateHdNote()
+        updateSubtitleRow()
+        updateTrimRow()
         titleView.setTextOrHide(video.title)
         metaView.setTextOrHide(
             listOf(
@@ -714,7 +1141,6 @@ class MainActivity : Activity() {
         renderQualityOptions()
         downloadBtn.text = "Download"
         downloadBtn.isEnabled = qualityOptions.isNotEmpty()
-        hideProgress()
         resultCard.visibility = View.VISIBLE
         scrollView.post {
             scrollView.smoothScrollTo(0, resultCard.top)
@@ -734,19 +1160,238 @@ class MainActivity : Activity() {
         val minutes = (seconds % 3600) / 60
         val secs = seconds % 60
         return if (hours > 0) {
-            String.format("%d:%02d:%02d", hours, minutes, secs)
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, secs)
         } else {
-            String.format("%d:%02d", minutes, secs)
+            String.format(Locale.US, "%d:%02d", minutes, secs)
         }
     }
 
-    // ---- Downloading --------------------------------------------------------
+    private fun formatMs(ms: Long, tenths: Boolean = false): String {
+        val clamped = ms.coerceAtLeast(0L)
+        val totalSec = clamped / 1000.0
+        val h = (totalSec / 3600).toInt()
+        val m = ((totalSec % 3600) / 60).toInt()
+        val s = totalSec % 60
+        return if (tenths) {
+            if (h > 0) String.format(Locale.US, "%d:%02d:%04.1f", h, m, s)
+            else String.format(Locale.US, "%d:%04.1f", m, s)
+        } else {
+            val wholeSec = (clamped / 1000L).toInt()
+            val sh = wholeSec / 3600
+            val sm = (wholeSec % 3600) / 60
+            val ss = wholeSec % 60
+            if (sh > 0) String.format(Locale.US, "%d:%02d:%02d", sh, sm, ss)
+            else String.format(Locale.US, "%d:%02d", sm, ss)
+        }
+    }
+
+    private fun parseTrimTime(raw: String): Long {
+        val text = raw.trim().replace(',', '.')
+        if (text.isEmpty()) return -1L
+        return try {
+            if (text.contains(":")) {
+                val parts = text.split(":")
+                if (parts.size !in 2..3) return -1L
+                val hours = if (parts.size == 3) parts[0].toDouble() else 0.0
+                val minutes = parts[parts.size - 2].toDouble()
+                val seconds = parts[parts.size - 1].toDouble()
+                if (hours < 0 || minutes < 0 || seconds < 0) return -1L
+                ((hours * 3600.0 + minutes * 60.0 + seconds) * 1000.0).toLong()
+            } else {
+                (text.toDouble() * 1000.0).toLong()
+            }
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    private fun updateHdNote() {
+        if (!::hdNote.isInitialized) return
+        if (!optionsHaveHd()) {
+            hdNote.visibility = View.GONE
+            return
+        }
+        hdNote.visibility = View.VISIBLE
+        val bonus = bonusUnlocks()
+        hdNote.text = when {
+            ProManager.isPro(this) -> "HD/4K formats are unlocked — Pro removes ads and HD gating."
+            bonus > 0 -> "You have $bonus free HD unlock${if (bonus == 1) "" else "s"} from a rewarded ad."
+            else -> "HD formats unlock after watching one short rewarded ad — or go Pro."
+        }
+    }
+
+    private fun updateSubtitleRow() {
+        if (!::subtitleRow.isInitialized) return
+        subtitleRow.text = when {
+            subtitleOptions.isEmpty() -> "Subtitles (.srt): none available for this video"
+            subtitleChoice in subtitleOptions.indices ->
+                "Subtitles (.srt): ${subtitleOptions[subtitleChoice].label} ✓  (tap to change)"
+            else -> "Subtitles (.srt): Off  (tap to add captions)"
+        }
+        subtitleRow.alpha = if (subtitleOptions.isEmpty()) 0.6f else 1f
+        subtitleRow.setTextColor(if (subtitleChoice in subtitleOptions.indices) accentColor else textColor)
+    }
+
+    private fun showSubtitleDialog() {
+        if (subtitleOptions.isEmpty()) {
+            Toast.makeText(this, "No subtitles were found for this video", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = arrayOf("Off") + subtitleOptions.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Download subtitles (.srt)")
+            .setSingleChoiceItems(labels, subtitleChoice + 1) { dialog, which ->
+                subtitleChoice = which - 1
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(PrefsKeys.SUBTITLES_ENABLED, subtitleChoice >= 0)
+                    .apply()
+                updateSubtitleRow()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateTrimRow() {
+        if (!::trimRow.isInitialized) return
+        if (trimStartMs >= 0L && trimEndMs > trimStartMs) {
+            trimRow.text = "Trim before saving: ${formatMs(trimStartMs)} → ${formatMs(trimEndMs)}  (${formatMs(trimEndMs - trimStartMs)})  · tap to edit"
+            trimRow.setTextColor(accentColor)
+        } else {
+            trimRow.text = "Trim before saving: Off  (cut a clip before it saves)"
+            trimRow.setTextColor(textColor)
+        }
+    }
+
+    private fun showTrimRangeDialog() {
+        if (currentVideo == null) return
+        val durationMs = (currentVideo?.duration ?: 0) * 1000L
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        container.addView(
+            label(
+                "Enter times as m:ss or h:mm:ss. The clip is trimmed before saving, and the original video isn't kept.",
+                12f,
+                mutedColor,
+            ),
+        )
+        val startLabel = label("Start", 12f, mutedColor, bold = true).apply { setPadding(0, dp(12), 0, 0) }
+        container.addView(startLabel)
+        val startInput = EditText(this).apply {
+            textSize = 15f
+            setTextColor(textColor)
+            setHintTextColor(mutedColor)
+            isSingleLine = true
+            background = rounded(panelAltColor, 10, lineColor)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            hint = "0:00"
+            setText(if (trimStartMs >= 0L) formatMs(trimStartMs, tenths = true) else "0:00")
+        }
+        container.addView(startInput)
+        container.addView(label("End", 12f, mutedColor, bold = true).apply { setPadding(0, dp(10), 0, 0) })
+        val endInput = EditText(this).apply {
+            textSize = 15f
+            setTextColor(textColor)
+            setHintTextColor(mutedColor)
+            isSingleLine = true
+            background = rounded(panelAltColor, 10, lineColor)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            hint = if (durationMs > 0) formatMs(durationMs, tenths = true) else "0:30"
+            setText(
+                if (trimEndMs > trimStartMs) formatMs(trimEndMs, tenths = true)
+                else if (durationMs > 0) formatMs(durationMs, tenths = true)
+                else "",
+            )
+        }
+        container.addView(endInput)
+        if (durationMs > 0) {
+            container.addView(
+                label("Video length: ${formatMs(durationMs)}", 12f, mutedColor).apply {
+                    setPadding(0, dp(10), 0, 0)
+                },
+            )
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Trim before saving")
+            .setView(container)
+            .setPositiveButton("Save range", null)
+            .setNeutralButton("Turn off", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val start = parseTrimTime(startInput.text.toString())
+                var end = parseTrimTime(endInput.text.toString())
+                if (start < 0 || end < 0) {
+                    Toast.makeText(this, "Use times like 0:05 or 1:20.5", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (durationMs > 0 && start >= durationMs) {
+                    Toast.makeText(this, "Start time is past the end of the video", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (durationMs > 0 && end > durationMs) end = durationMs
+                if (end <= start) {
+                    Toast.makeText(this, "End time must be after the start time", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (end - start < 300L) {
+                    Toast.makeText(this, "Pick a clip at least 0.3 seconds long", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                trimStartMs = start
+                trimEndMs = end
+                updateTrimRow()
+                dialog.dismiss()
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                trimStartMs = -1L
+                trimEndMs = -1L
+                updateTrimRow()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    // ---- Downloading (via DownloadManager) ----------------------------------
+
+    private fun bonusUnlocks(): Int =
+        getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PrefsKeys.HD_BONUS_UNLOCKS, 0)
+
+    private fun grantHdBonus() {
+        val next = bonusUnlocks() + 1
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putInt(PrefsKeys.HD_BONUS_UNLOCKS, next)
+            .apply()
+        updateHdNote()
+    }
+
+    private fun consumeHdBonus(): Boolean {
+        val current = bonusUnlocks()
+        if (current <= 0) return false
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putInt(PrefsKeys.HD_BONUS_UNLOCKS, current - 1)
+            .apply()
+        updateHdNote()
+        return true
+    }
 
     private fun handleDownloadClick() {
-        if (downloading || !engineReady) return
+        if (!engineReady) {
+            showError("The downloader is still starting. Try again in a moment.")
+            return
+        }
         val option = qualityOptions.getOrNull(selectedQualityIndex) ?: return
         hideError()
-        if (option.isHd) {
+        if (option.isHd && !ProManager.isPro(this)) {
+            if (consumeHdBonus()) {
+                startDownload(option)
+                return
+            }
             downloadBtn.isEnabled = false
             downloadBtn.text = "HD ad…"
             setStatus("HD unlocks after one short ad…")
@@ -756,7 +1401,7 @@ class MainActivity : Activity() {
                     downloadBtn.isEnabled = true
                     downloadBtn.text = "Download"
                     setStatus(null)
-                    showError("HD ad wasn't available yet or wasn't finished. Try again in a moment.")
+                    showError("HD ad wasn't available yet or wasn't finished. Try again in a moment, or go Pro to unlock HD/4K.")
                 } else {
                     setStatus(null)
                     startDownload(option)
@@ -768,304 +1413,570 @@ class MainActivity : Activity() {
     }
 
     private fun startDownload(option: QualityOption) {
-        if (downloading) return
         val url = currentUrl
-        if (url.isEmpty()) return
-        val infoFile = currentInfoFile?.takeIf { it.isFile }
-        downloading = true
-        downloadBtn.isEnabled = false
-        downloadBtn.text = "Downloading…"
+        val video = currentVideo
+        if (url.isEmpty() || video == null) return
+        ensureLegacyStoragePermission()
+        val subtitle = subtitleOptions.getOrNull(subtitleChoice)
+        val withSubtitles = subtitle != null && subtitleChoice in subtitleOptions.indices
+        val subtitleLangs = if (withSubtitles) subtitle!!.code else ""
+        val request = NewDownload(
+            url = url,
+            title = video.title,
+            uploader = video.uploader,
+            source = video.source,
+            optionLabel = optionDisplayLabel(option),
+            kind = option.kind,
+            height = option.height,
+            isHd = option.isHd,
+            infoFile = currentInfoFile?.takeIf { it.isFile },
+            withSubtitles = withSubtitles,
+            subtitleLangs = subtitleLangs,
+            trimStartMs = trimStartMs,
+            trimEndMs = trimEndMs,
+            durationSeconds = video.duration,
+        )
+        try {
+            DownloadManager.enqueue(applicationContext, request)
+        } catch (error: Exception) {
+            showError("Couldn't queue the download: ${friendlyError(error)}")
+            return
+        }
+        ensureNotificationPermission()
         hideError()
-        showProgress(0, "preparing download…")
+        val extras = buildList {
+            if (withSubtitles) add("subtitles (.srt)")
+            if (trimStartMs >= 0L && trimEndMs > trimStartMs) add("trim ${formatMs(trimStartMs)}–${formatMs(trimEndMs)}")
+        }
+        val suffix = if (extras.isEmpty()) "" else " with ${extras.joinToString(" + ")}"
+        setStatus("Added to downloads$suffix — track progress above or in Downloads.")
+        downloadBtn.text = "Download"
+        Toast.makeText(this, "Download queued", Toast.LENGTH_SHORT).show()
+        refreshMainState()
+    }
 
-        val dir = File(cacheDir, "dl-${UUID.randomUUID()}").apply { mkdirs() }
-        Thread {
-            var savedName: String? = null
-            var failure: String? = null
-            try {
-                var transferStarted = false
-                val onTransferStarted: () -> Unit = { transferStarted = true }
-                if (infoFile != null) {
-                    postProgress(0, "starting download…")
-                    try {
-                        executeDownload(option, dir, infoFile, onTransferStarted)
-                    } catch (error: Exception) {
-                        if (transferStarted) throw error
-                        // Cached video links/headers expired: fetch them fresh once.
-                        clearDirectory(dir)
-                        postProgress(0, "starting download…")
-                        executeDownload(option, dir, null, onTransferStarted, url)
-                    }
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(PrefsKeys.POST_NOTIFICATIONS_ASKED, false)) return
+        prefs.edit().putBoolean(PrefsKeys.POST_NOTIFICATIONS_ASKED, true).apply()
+        try {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun ensureLegacyStoragePermission() {
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return
+        if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_STORAGE_ASKED, false)) return
+        prefs.edit().putBoolean(KEY_STORAGE_ASKED, true).apply()
+        try {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_WRITE_STORAGE)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---- Batch downloads (Pro) ----------------------------------------------
+
+    private fun handleBatchClick() {
+        if (!ProManager.isPro(this)) {
+            showProUpsell("Batch downloads are part of clippull Pro. Unlock once to fetch and queue multiple links at the same time.")
+            return
+        }
+        if (!engineReady) {
+            showError("The downloader is still starting. Try again in a moment.")
+            return
+        }
+        showBatchDialog()
+    }
+
+    private fun showBatchDialog() {
+        val input = EditText(this).apply {
+            hint = "Paste one video link per line (up to 25)"
+            textSize = 14f
+            setTextColor(textColor)
+            setHintTextColor(mutedColor)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 4
+            gravity = Gravity.TOP
+            background = rounded(panelAltColor, 12, lineColor)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        wrap.addView(
+            label("Each link is downloaded at the best available quality and trimmed/HD settings stay app-wide. Subtitles can be added per video after Fetch.", 12f, mutedColor),
+        )
+        wrap.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        AlertDialog.Builder(this)
+            .setTitle("Batch download")
+            .setView(wrap)
+            .setPositiveButton("Fetch & queue") { _, _ ->
+                val urls = extractUrls(input.text.toString()).distinct().take(25)
+                if (urls.isEmpty()) {
+                    showError("Paste at least one video link.")
                 } else {
-                    postProgress(0, "starting download…")
-                    executeDownload(option, dir, null, onTransferStarted, url)
-                }
-
-                val files = dir.listFiles()
-                    ?.filter {
-                        it.isFile && it.length() > 0 &&
-                            !it.name.endsWith(".part") &&
-                            !it.name.endsWith(".ytdl") &&
-                            !it.name.endsWith(".temp")
-                    }
-                    .orEmpty()
-                val output = pickDownloadedFile(files)
-                savedName = publishToDownloads(output)
-            } catch (error: Exception) {
-                failure = cleanError(error)
-            } finally {
-                try {
-                    dir.deleteRecursively()
-                } catch (_: Exception) {
+                    startBatch(urls)
                 }
             }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
 
+    private fun startBatch(urls: List<String>) {
+        if (batchRunning) return
+        if (!engineReady) {
+            pendingBatchUrls = urls
+            setStatus("Preparing downloader…")
+            return
+        }
+        batchRunning = true
+        ensureLegacyStoragePermission()
+        hideError()
+        setStatus("Batch: fetching link 1 of ${urls.size}…")
+        Thread {
+            var queued = 0
+            val failures = mutableListOf<String>()
+            for ((index, url) in urls.withIndex()) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) setStatus("Batch: fetching link ${index + 1} of ${urls.size}…")
+                }
+                try {
+                    val raw = dumpJsonFor(url)
+                    val video = parseVideoInfo(JSONObject(raw)).copy(infoFile = saveInfoJson(raw))
+                    val option = video.options.firstOrNull() ?: throw IllegalStateException("No downloadable formats found.")
+                    DownloadManager.enqueue(
+                        applicationContext,
+                        NewDownload(
+                            url = url,
+                            title = video.title,
+                            uploader = video.uploader,
+                            source = video.source,
+                            optionLabel = option.label + if (option.isHd) " · HD/4K" else "",
+                            kind = option.kind,
+                            height = option.height,
+                            isHd = option.isHd,
+                            infoFile = video.infoFile,
+                            withSubtitles = false,
+                            subtitleLangs = "",
+                            durationSeconds = video.duration,
+                        ),
+                    )
+                    queued++
+                } catch (error: Exception) {
+                    failures += "${extractUrl(url).take(60)} — ${friendlyError(error)}"
+                }
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                downloading = false
-                downloadBtn.isEnabled = true
-                downloadBtn.text = "Download"
-                if (failure != null) {
-                    hideProgress()
-                    showError(failure!!)
-                } else {
-                    showProgress(100, "saved")
-                    setStatus("Saved to Downloads/clippull/${savedName.orEmpty()}")
-                    handler.postDelayed({
-                        if (!isFinishing && !isDestroyed) {
-                            maybeShowInterstitial()
-                            maybeLaunchUpdateInstaller()
-                        }
-                    }, INTERSTITIAL_DELAY_MS)
+                batchRunning = false
+                setStatus(null)
+                refreshMainState()
+                if (queued > 0) ensureNotificationPermission()
+                val message = buildString {
+                    append("Queued $queued of ${urls.size} link${if (urls.size == 1) "" else "s"}.")
+                    if (failures.isNotEmpty()) {
+                        append("\n\nCouldn't fetch:\n")
+                        append(failures.take(5).joinToString("\n"))
+                        if (failures.size > 5) append("\n…and ${failures.size - 5} more")
+                    }
                 }
-                if (pendingUpdate != null) scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
+                AlertDialog.Builder(this)
+                    .setTitle("Batch download")
+                    .setMessage(message)
+                    .setPositiveButton(if (queued > 0) "Open downloads" else "OK") { _, _ ->
+                        if (queued > 0) openDownloads()
+                    }
+                    .setNegativeButton(if (queued > 0) "Stay here" else null, null)
+                    .show()
             }
         }.start()
     }
 
-    private fun executeDownload(
-        option: QualityOption,
-        dir: File,
-        infoFile: File?,
-        onTransferStarted: () -> Unit,
-        url: String? = null,
-    ) {
-        val request = if (infoFile != null) {
-            YoutubeDLRequest(emptyList<String>()).apply {
-                addOption("--load-info-json", infoFile.absolutePath)
-            }
-        } else {
-            YoutubeDLRequest(url ?: throw IllegalStateException("Missing video URL."))
-        }
-        request.addOption("--no-playlist")
-        request.addOption("--no-warnings")
-        request.addOption("--newline")
-        request.addOption("--cache-dir", ytdlpCacheDir().absolutePath)
-        request.addOption("--socket-timeout", 20)
-        request.addOption("-o", File(dir, "%(title)s [%(id)s].%(ext)s").absolutePath)
+    // ---- Main screen state sync ---------------------------------------------
 
-        if (option.kind == "audio") {
-            request.addOption("-f", "bestaudio/best")
-            request.addOption("-x")
-            request.addOption("--audio-format", "mp3")
-            request.addOption("--audio-quality", "0")
+    private fun refreshMainState() {
+        if (!::statsFilesView.isInitialized) return
+        val tasks = DownloadManager.snapshot()
+        val stats = DownloadManager.stats(this)
+        statsFilesView.text = stats.files.toString()
+        statsBytesView.text = MediaPublisher.formatBytes(stats.bytes)
+        val active = tasks.filter { it.status != DownloadStatus.COMPLETED }
+            .sortedByDescending { it.createdAt }
+        val pendingActive = active.count {
+            it.status == DownloadStatus.QUEUED ||
+                it.status == DownloadStatus.DOWNLOADING ||
+                it.status == DownloadStatus.MERGING ||
+                it.status == DownloadStatus.PAUSED
+        }
+        downloadsBtn.text = if (active.isEmpty()) "Downloads" else "Downloads (${active.size})"
+        if (active.isEmpty()) {
+            activeRow.visibility = View.GONE
         } else {
-            val selector = option.height
-                ?.let { height ->
-                    val capped = height.coerceAtLeast(144)
-                    "bestvideo[height<=$capped]+bestaudio/best[height<=$capped]/best"
+            activeRow.visibility = View.VISIBLE
+            val task = active.first()
+            progressBar.progress = task.progress.coerceIn(0, 100)
+            progressBar.isIndeterminate = task.status == DownloadStatus.MERGING && task.progress >= 99
+            val line = when (task.status) {
+                DownloadStatus.QUEUED -> "Queued"
+                DownloadStatus.DOWNLOADING -> buildString {
+                    append("${task.progress}%")
+                    if (task.speed.isNotBlank()) append(" · ${task.speed}")
+                    if (task.etaSeconds >= 0) append(" · ${formatMs(task.etaSeconds * 1000L)} left")
                 }
-                ?: "bestvideo+bestaudio/best"
-            request.addOption("-f", selector)
-            request.addOption("--merge-output-format", "mp4")
+                DownloadStatus.MERGING -> task.message.ifBlank { "Merging…" }
+                DownloadStatus.PAUSED -> "Paused — tap to resume"
+                DownloadStatus.FAILED -> "Failed — tap to view"
+                DownloadStatus.COMPLETED -> task.message
+            }
+            val extra = if (active.size > 1) "  (+${active.size - 1} more)" else ""
+            progressText.text = "${task.title.take(34).ifBlank { "Download" }} · $line$extra  ·  tap to open"
+            if (pendingActive == 0 && active.any { it.status == DownloadStatus.FAILED }) {
+                progressBar.progressTintList = ColorStateList.valueOf(dangerColor)
+            } else {
+                progressBar.progressTintList = ColorStateList.valueOf(accentColor)
+            }
         }
 
-        var finishPhase = false
-        var finished = false
-        var lastPercent = -1
-        var lastText = ""
-        var lastEmitAt = 0L
-        val processId = "clippull-${System.nanoTime()}"
-        YoutubeDL.getInstance().execute(request, processId) { progress, eta, line ->
-            val now = System.currentTimeMillis()
-            val trimmed = line.trim()
-            if (!finished && progress > 0f) {
-                finished = true
-                onTransferStarted()
+        val latestCompleted = tasks.filter { it.status == DownloadStatus.COMPLETED }
+            .maxOfOrNull { it.completedAt } ?: 0L
+        if (latestCompleted > lastCompletionSeenAt) {
+            lastCompletionSeenAt = latestCompleted
+            if (isForeground && !fullScreenShowing && !ProManager.isPro(this)) {
+                handler.postDelayed({ maybeShowCompletionAd() }, 900L)
             }
-            val finishLabel = if (option.kind == "audio") "converting to MP3…" else "merging audio + video…"
-            if (trimmed.contains("Merging formats") ||
-                trimmed.startsWith("[Merger]") ||
-                trimmed.startsWith("[ExtractAudio]") ||
-                trimmed.startsWith("size=")
-            ) {
-                if (!finishPhase) {
-                    finishPhase = true
-                    lastEmitAt = now
-                    postProgress(99, finishLabel)
+        }
+    }
+
+    private fun openDownloads() {
+        startActivity(Intent(this, DownloadsActivity::class.java))
+    }
+
+    // ---- Settings / theme / save location -----------------------------------
+
+    private fun showSettingsDialog() {
+        val pro = ProManager.isPro(this)
+        val items = arrayOf(
+            "Theme: ${ThemeMode.from(this).label}",
+            "Save folder: ${MediaPublisher.saveLocationLabel(this)}",
+            "Link tips & supported platforms",
+            if (pro) "clippull Pro: active ✓" else "clippull Pro: remove ads, unlock HD/4K + batch",
+            "Support & feedback",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showThemeDialog()
+                    1 -> showSaveLocationDialog()
+                    2 -> showOnboardingDialog()
+                    3 -> showProDialog()
+                    4 -> showSupportDialog()
                 }
-                return@execute
             }
-            if (progress > 0f && !finishPhase) {
-                val percent = progress.toInt().coerceIn(0, 100)
-                if (percent != lastPercent || now - lastEmitAt >= 450) {
-                    lastPercent = percent
-                    lastEmitAt = now
-                    val etaText = if (eta > 0) " · ETA ${eta}s" else ""
-                    val text = "downloading… $percent%$etaText"
-                    if (text != lastText) {
-                        lastText = text
-                        postProgress(percent, text)
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showThemeDialog() {
+        val modes = ThemeMode.entries
+        val labels = modes.map { mode ->
+            when (mode) {
+                ThemeMode.DARK -> "Dark"
+                ThemeMode.LIGHT -> "Light"
+                ThemeMode.AMOLED -> "AMOLED black (pure #000000)"
+            }
+        }.toTypedArray()
+        val current = ThemeMode.from(this)
+        AlertDialog.Builder(this)
+            .setTitle("Theme")
+            .setSingleChoiceItems(labels, modes.indexOf(current)) { dialog, which ->
+                val chosen = modes[which]
+                appPrefs().edit().putString(PrefsKeys.THEME, chosen.key).apply()
+                dialog.dismiss()
+                if (chosen != current) recreate()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateSaveLocationUi() {
+        if (!::saveLocationView.isInitialized) return
+        val labelText = MediaPublisher.saveLocationLabel(this)
+        val custom = MediaPublisher.hasCustomSaveFolder(this)
+        saveLocationView.text = "Saving to: $labelText  ·  ${if (custom) "custom folder" else "default"}  ✎ tap to change"
+        saveLocationView.setTextColor(if (custom) accentColor else mutedColor)
+    }
+
+    private fun showSaveLocationDialog() {
+        val custom = MediaPublisher.hasCustomSaveFolder(this)
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Save downloads to")
+            .setMessage("Current folder: ${MediaPublisher.saveLocationLabel(this)}\n\nPick any folder with Android's folder picker. If that folder becomes unavailable, clippull falls back to Downloads/clippull automatically.")
+            .setPositiveButton("Choose folder") { _, _ -> openFolderPicker() }
+            .setNegativeButton("Cancel", null)
+        if (custom) {
+            builder.setNeutralButton("Use default") { _, _ ->
+                MediaPublisher.clearCustomSaveFolder(this)
+                updateSaveLocationUi()
+                Toast.makeText(this, "Downloads will save to Downloads/clippull", Toast.LENGTH_SHORT).show()
+            }
+        }
+        builder.show()
+    }
+
+    private fun openFolderPicker() {
+        folderPickerFailed = false
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                )
+            }
+            startActivityForResult(intent, REQ_SAVE_TREE)
+        } catch (_: Exception) {
+            folderPickerFailed = true
+            Toast.makeText(this, "This device doesn't have a folder picker", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SAVE_TREE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val name = MediaPublisher.setCustomSaveFolder(this, uri)
+            if (name != null) {
+                updateSaveLocationUi()
+                Toast.makeText(this, "New downloads will save to $name", Toast.LENGTH_SHORT).show()
+            } else {
+                showError("Couldn't use that folder. Try another one.")
+            }
+        }
+    }
+
+    // ---- Onboarding & supported platforms -----------------------------------
+
+    private fun showOnboardingDialog() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(PrefsKeys.ONBOARDING_SEEN, true)
+            .apply()
+        val message = buildString {
+            append("Copy a link from the app you're watching, then come back and tap Paste → Fetch.\n\n")
+            append("YouTube: Share → Copy link (or ⋮ → Copy link)\n")
+            append("TikTok: Share → Copy link\n")
+            append("Instagram / Reels: ⋮ or paper-plane → Copy link\n")
+            append("Facebook: Share → Copy link\n")
+            append("X (Twitter): Share → Copy link\n")
+            append("Reddit: Share → Copy link\n")
+            append("Pinterest: Share → Copy link\n")
+            append("Vimeo, Twitch clips, Dailymotion, SoundCloud and many more: Share → Copy link\n\n")
+            append("Fastest way from any app: tap Share → clippull. A single shared link starts fetching automatically; Pro can batch several shared links at once.\n\n")
+            append("HD (1080p+) needs one short rewarded ad per download, or go Pro to remove ads and unlock HD/4K + batch downloads. Lower qualities and MP3 are free.")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("How to copy a video link")
+            .setMessage(message)
+            .setPositiveButton("Got it", null)
+            .show()
+    }
+
+    // ---- Pro (Google Play Billing) ------------------------------------------
+
+    private fun showProUpsell(reason: String) {
+        AlertDialog.Builder(this)
+            .setTitle("clippull Pro")
+            .setMessage("$reason\n\nPro is a one-time purchase that removes banner and full-screen ads, unlocks HD/4K without rewarded ads, and enables batch downloads.")
+            .setPositiveButton("Unlock Pro") { _, _ -> startProPurchase() }
+            .setNeutralButton("Restore") { _, _ -> restoreProPurchase() }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    private fun showProDialog() {
+        val pro = ProManager.isPro(this)
+        if (pro) {
+            AlertDialog.Builder(this)
+                .setTitle("clippull Pro ✓")
+                .setMessage("Pro is active on this device.\n\n• No banner or full-screen ads\n• HD/4K formats unlocked without rewarded ads\n• Batch downloads for multiple links\n\nThank you for supporting clippull!")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Go Pro")
+            .setMessage(
+                "clippull Pro is a one-time in-app purchase that:\n\n" +
+                    "• Removes all ads (banner, app open, interstitial and rewarded)\n" +
+                    "• Unlocks HD and 4K formats without watching an ad\n" +
+                    "• Enables batch downloads for multiple links\n\n" +
+                    "Purchases and restores are handled securely by Google Play Billing.",
+            )
+            .setPositiveButton("Unlock Pro") { _, _ -> startProPurchase() }
+            .setNeutralButton("Restore") { _, _ -> restoreProPurchase() }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    private fun startProPurchase() {
+        if (ProManager.isPro(this)) {
+            onProActivated()
+            return
+        }
+        setStatus("Opening Google Play…")
+        ProManager.purchase(this) { success, message ->
+            if (isFinishing || isDestroyed) return@purchase
+            setStatus(null)
+            if (success) {
+                onProActivated()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Couldn't unlock Pro")
+                    .setMessage(message)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun restoreProPurchase() {
+        setStatus("Checking Google Play purchases…")
+        ProManager.restore(this) { success, message ->
+            if (isFinishing || isDestroyed) return@restore
+            setStatus(null)
+            if (success) {
+                onProActivated()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Restore purchase")
+                    .setMessage(message)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun onProActivated() {
+        lastProState = true
+        appOpenAd = null
+        interstitialAd = null
+        rewardedAd = null
+        rewardedInterstitialAd = null
+        if (::adView.isInitialized) {
+            try {
+                adView.visibility = View.GONE
+                adView.destroy()
+            } catch (_: Exception) {
+            }
+        }
+        if (::proButton.isInitialized) {
+            proButton.text = "PRO ✓"
+            proButton.setTextColor(accentInk)
+            proButton.background = rounded(accentColor, 10)
+        }
+        if (::hdNote.isInitialized) {
+            renderQualityOptions()
+            updateHdNote()
+        }
+        refreshMainState()
+        Toast.makeText(this, "clippull Pro unlocked — ads removed", Toast.LENGTH_LONG).show()
+    }
+
+    private fun checkProStateOnResume() {
+        val pro = ProManager.isPro(this)
+        if (pro && !lastProState) {
+            onProActivated()
+        } else if (!pro && lastProState) {
+            lastProState = false
+            if (::proButton.isInitialized) {
+                proButton.text = "Go Pro"
+                proButton.setTextColor(textColor)
+                proButton.background = rounded(panelColor, 10, lineColor)
+            }
+            updateHdNote()
+        }
+        if (pro) {
+            ProManager.refreshPurchasesSilently()
+        } else if (!adsInitialized && !adsInitializing) {
+            gatherConsent()
+        }
+    }
+
+    // ---- Support & feedback -------------------------------------------------
+
+    private fun showSupportDialog() {
+        val options = arrayOf(
+            "Report a broken link",
+            "Request a new platform (Facebook, X, Pinterest, Reddit…)",
+            "Copy diagnostics for support",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Support & feedback")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> openGitHubIssue("Broken link report", buildBrokenLinkBody())
+                    1 -> openGitHubIssue(
+                        "Platform request",
+                        "Platform I'd like clippull to support:\n\n\n" +
+                            "Example link (optional):\n\n\n" +
+                            "Notes:\n\n\n" +
+                            diagnosticsText(),
+                    )
+                    2 -> {
+                        copyToClipboard("clippull diagnostics", diagnosticsText())
+                        Toast.makeText(this, "Diagnostics copied to clipboard", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun diagnosticsText(): String = buildString {
+        append("App: clippull ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
+        append("Device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
+        append("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n")
+        append("Pro: ${ProManager.isPro(this@MainActivity)}\n")
+        append("Save folder: ${MediaPublisher.saveLocationLabel(this@MainActivity)}\n")
+        append("Theme: ${ThemeMode.from(this@MainActivity).label}")
+    }
+
+    private fun buildBrokenLinkBody(): String {
+        val link = currentUrl.ifBlank { urlInput.text?.toString()?.trim().orEmpty() }
+        val title = currentVideo?.title.orEmpty()
+        return buildString {
+            append("Link that didn't work:\n")
+            append(link.ifBlank { "(paste the link here)" })
+            append("\n\n")
+            if (title.isNotBlank()) {
+                append("Video title: $title\n")
+            }
+            append("What happened? (e.g. error message, wrong quality, private/region-locked):\n\n\n")
+            append(diagnosticsText())
         }
     }
 
-    private fun pickDownloadedFile(files: List<File>): File {
-        if (files.isEmpty()) throw IllegalStateException("Nothing was downloaded.")
-        val intermediate = Regex("""\.f[0-9A-Za-z_-]+\.[A-Za-z0-9]+$""")
-        val finished = files.filter { !intermediate.containsMatchIn(it.name) }
-        if (finished.isNotEmpty()) return finished.maxByOrNull { it.length() }!!
-        throw IllegalStateException("Could not finish the file (merging failed). Try again.")
-    }
-
-    private fun clearDirectory(dir: File) {
+    private fun openGitHubIssue(title: String, body: String) {
+        val url = "https://github.com/akinbinujames8-ux/clippull/issues/new?title=${Uri.encode(title)}&body=${Uri.encode(body)}"
         try {
-            dir.listFiles()?.forEach { it.deleteRecursively() }
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
-        }
-    }
-
-    private fun postProgress(percent: Int, message: String) {
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed && downloading) {
-                showProgress(percent, message)
-            }
-        }
-    }
-
-    private fun sanitizeFilename(raw: String?): String? {
-        val name = raw?.trim()?.trim('"') ?: return null
-        if (name.isEmpty()) return null
-        val cleaned = name
-            .replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
-            .trim('.', ' ')
-        if (cleaned.isBlank()) return null
-        if (cleaned.length <= 120) return cleaned
-        val dot = cleaned.lastIndexOf('.')
-        return if (dot > 10 && cleaned.length - dot <= 10) {
-            cleaned.substring(0, 110).trimEnd('.', ' ') + cleaned.substring(dot)
-        } else {
-            cleaned.take(120).trimEnd('.', ' ')
-        }
-    }
-
-    private fun uniqueFile(folder: File, name: String): File {
-        var candidate = File(folder, name)
-        if (!candidate.exists()) return candidate
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
-        var index = 1
-        while (candidate.exists() && index < 9999) {
-            candidate = File(folder, "$base ($index)$ext")
-            index++
-        }
-        return candidate
-    }
-
-    private fun mimeTypeFor(file: File): String =
-        when (file.extension.lowercase()) {
-            "mp4", "m4v" -> "video/mp4"
-            "webm" -> "video/webm"
-            "mkv" -> "video/x-matroska"
-            "mov" -> "video/quicktime"
-            "avi" -> "video/x-msvideo"
-            "flv" -> "video/x-flv"
-            "mp3" -> "audio/mpeg"
-            "m4a" -> "audio/mp4"
-            "opus" -> "audio/opus"
-            "ogg" -> "audio/ogg"
-            "wav" -> "audio/wav"
-            "aac" -> "audio/aac"
-            else -> "application/octet-stream"
-        }
-
-    private fun publishToDownloads(file: File): String {
-        val safeName = sanitizeFilename(file.name)
-            ?: "clippull-${System.currentTimeMillis()}.${file.extension.ifBlank { "mp4" }}"
-        val mime = mimeTypeFor(file)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/clippull")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val resolver = contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Could not create a file in Downloads.")
-            try {
-                val output = resolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("Could not write to Downloads.")
-                output.use { out ->
-                    file.inputStream().use { input -> input.copyTo(out) }
-                }
-                val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-                resolver.update(uri, done, null, null)
-            } catch (error: Exception) {
-                try {
-                    resolver.delete(uri, null, null)
-                } catch (_: Exception) {
-                }
-                throw error
-            }
-            return safeName
-        }
-
-        @Suppress("DEPRECATION")
-        val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val folder = File(publicDownloads, "clippull").apply { mkdirs() }
-        val target = uniqueFile(folder, safeName)
-        return try {
-            file.copyTo(target, overwrite = false)
-            MediaScannerConnection.scanFile(this, arrayOf(target.absolutePath), arrayOf(mime), null)
-            target.name
-        } catch (_: Exception) {
-            val fallbackDir = File(
-                getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir,
-                "clippull",
-            ).apply { mkdirs() }
-            val fallback = uniqueFile(fallbackDir, safeName)
-            file.copyTo(fallback, overwrite = false)
-            fallback.name
-        }
-    }
-
-    private fun cleanError(error: Throwable): String {
-        val raw = (error.message ?: error.toString())
-            .replace(Regex("\u001B\\[[0-9;]*m"), "")
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("WARNING") }
-            .toList()
-        val last = raw.lastOrNull() ?: "Something went wrong."
-        val cleaned = last.removePrefix("ERROR:").trim().ifEmpty { "Something went wrong." }
-        return when {
-            cleaned.contains("Sign in to confirm", ignoreCase = true) ->
-                "YouTube asked for a sign-in check. Try again in a moment."
-            cleaned.contains("Unsupported URL", ignoreCase = true) ->
-                "That link isn't supported."
-            cleaned.length > 300 -> cleaned.take(300) + "…"
-            else -> cleaned
+            copyToClipboard("clippull feedback", "$title\n\n$body\n\n$url")
+            Toast.makeText(this, "Couldn't open GitHub — details copied to clipboard", Toast.LENGTH_LONG).show()
         }
     }
 
     // ---- Status / error helpers --------------------------------------------
 
     private fun setStatus(message: String?) {
+        if (!::statusView.isInitialized) return
         if (message == null) {
             statusView.visibility = View.GONE
             return
@@ -1084,26 +1995,20 @@ class MainActivity : Activity() {
     }
 
     private fun hideError() {
-        errorView.visibility = View.GONE
-    }
-
-    private fun showProgress(percent: Int, message: String) {
-        progressRow.visibility = View.VISIBLE
-        progressBar.progress = percent.coerceIn(0, 100)
-        progressText.text = message
-    }
-
-    private fun hideProgress() {
-        progressRow.visibility = View.GONE
+        if (::errorView.isInitialized) errorView.visibility = View.GONE
     }
 
     private fun hideResult() {
         resultCard.visibility = View.GONE
         currentInfoFile = null
+        currentVideo = null
         qualityOptions = emptyList()
+        subtitleOptions = emptyList()
+        subtitleChoice = -1
+        trimStartMs = -1L
+        trimEndMs = -1L
         selectedQualityIndex = 0
         if (::qualityList.isInitialized) qualityList.removeAllViews()
-        hideProgress()
         setStatus(null)
     }
 
@@ -1234,7 +2139,7 @@ class MainActivity : Activity() {
         val update = pendingUpdate ?: return
         if (updateDownloading || isFinishing || isDestroyed) return
         if (!isForeground) return
-        if (fetching || downloading) {
+        if (fetching || batchRunning || DownloadManager.isBusy()) {
             scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
             return
         }
@@ -1384,7 +2289,7 @@ class MainActivity : Activity() {
     private fun maybeLaunchUpdateInstaller() {
         val update = pendingUpdate ?: return
         if (!isForeground || isFinishing || isDestroyed) return
-        if (fetching || downloading || fullScreenShowing) return
+        if (fetching || DownloadManager.isBusy() || fullScreenShowing) return
         val apk = updateApkFile(update)
         if (!apk.isFile) return
         if (!packageManager.canRequestPackageInstalls()) {
@@ -1556,6 +2461,7 @@ class MainActivity : Activity() {
     // ---- Consent (Google UMP) + SDK init ------------------------------------
 
     private fun gatherConsent() {
+        if (ProManager.isPro(this)) return
         val params = ConsentRequestParameters.Builder().build()
         val info = UserMessagingPlatform.getConsentInformation(this)
         consentInformation = info
@@ -1571,7 +2477,7 @@ class MainActivity : Activity() {
                 }
             },
             object : ConsentInformation.OnConsentInfoUpdateFailureListener {
-                override fun onConsentInfoUpdateFailure(requestError: FormError?) {
+                override fun onConsentInfoUpdateFailure(requestError: FormError) {
                     if (info.canRequestAds()) initializeAdsIfNeeded()
                 }
             },
@@ -1581,23 +2487,28 @@ class MainActivity : Activity() {
     }
 
     private fun initializeAdsIfNeeded() {
+        if (ProManager.isPro(this)) return
         if (adsInitialized || adsInitializing || isFinishing || isDestroyed) return
         adsInitializing = true
         MobileAds.initialize(this) {
             adsInitializing = false
             if (isFinishing || isDestroyed) return@initialize
+            if (ProManager.isPro(this@MainActivity)) return@initialize
             adsInitialized = true
             loadBanner()
             loadAppOpen()
             loadInterstitial()
             loadRewarded()
+            loadRewardedInterstitial()
         }
     }
 
     private fun loadBanner() {
+        if (ProManager.isPro(this)) return
         if (!::adView.isInitialized) return
+        if (adView.visibility != View.VISIBLE) adView.visibility = View.VISIBLE
         adView.post {
-            if (isFinishing || isDestroyed) return@post
+            if (isFinishing || isDestroyed || ProManager.isPro(this)) return@post
             val widthDp =
                 (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
             adView.setAdSize(
@@ -1610,7 +2521,7 @@ class MainActivity : Activity() {
     // ---- App Open ad --------------------------------------------------------
 
     private fun loadAppOpen() {
-        if (!adsInitialized || appOpenAd != null || loadingAppOpen) return
+        if (!adsInitialized || ProManager.isPro(this) || appOpenAd != null || loadingAppOpen) return
         if (isFinishing || isDestroyed) return
         loadingAppOpen = true
         AppOpenAd.load(
@@ -1621,14 +2532,14 @@ class MainActivity : Activity() {
             object : AppOpenAdLoadCallback() {
                 override fun onAdLoaded(ad: AppOpenAd) {
                     loadingAppOpen = false
-                    if (isFinishing || isDestroyed) return
+                    if (isFinishing || isDestroyed || ProManager.isPro(this@MainActivity)) return
                     appOpenAd = ad
                     maybeShowAppOpen()
                 }
 
                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                     loadingAppOpen = false
-                    if (!isFinishing && !isDestroyed) {
+                    if (!isFinishing && !isDestroyed && !ProManager.isPro(this@MainActivity)) {
                         handler.postDelayed({ loadAppOpen() }, RETRY_MS)
                     }
                 }
@@ -1637,6 +2548,7 @@ class MainActivity : Activity() {
     }
 
     private fun maybeShowAppOpen() {
+        if (ProManager.isPro(this)) return
         if (!isForeground || !appOpenEligible || fullScreenShowing) return
         if (isFinishing || isDestroyed) return
         val now = System.currentTimeMillis()
@@ -1670,10 +2582,86 @@ class MainActivity : Activity() {
         ad.show(this)
     }
 
-    // ---- Interstitial ad (after a download finishes) ------------------------
+    // ---- Rewarded interstitial (new unit, after a download finishes) --------
+
+    private fun loadRewardedInterstitial() {
+        if (!adsInitialized || ProManager.isPro(this) || rewardedInterstitialAd != null || loadingRewardedInterstitial) return
+        if (isFinishing || isDestroyed) return
+        loadingRewardedInterstitial = true
+        RewardedInterstitialAd.load(
+            this,
+            BuildConfig.ADMOB_REWARDED_INTERSTITIAL_ID,
+            AdRequest.Builder().build(),
+            object : RewardedInterstitialAdLoadCallback() {
+                override fun onAdLoaded(ad: RewardedInterstitialAd) {
+                    loadingRewardedInterstitial = false
+                    if (isFinishing || isDestroyed || ProManager.isPro(this@MainActivity)) return
+                    rewardedInterstitialAd = ad
+                }
+
+                override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    loadingRewardedInterstitial = false
+                    if (!isFinishing && !isDestroyed && !ProManager.isPro(this@MainActivity)) {
+                        handler.postDelayed({ loadRewardedInterstitial() }, RETRY_MS)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun maybeShowCompletionAd() {
+        if (ProManager.isPro(this)) return
+        if (!isForeground || fullScreenShowing) return
+        if (isFinishing || isDestroyed) return
+        val now = System.currentTimeMillis()
+        if (now - lastInterstitialShownAt < INTERSTITIAL_COOLDOWN_MS) return
+        val rewardedInterstitial = rewardedInterstitialAd
+        if (rewardedInterstitial != null) {
+            showRewardedInterstitial(rewardedInterstitial)
+            return
+        }
+        val interstitial = interstitialAd
+        if (interstitial != null) {
+            showInterstitialAd(interstitial)
+            return
+        }
+        loadRewardedInterstitial()
+        loadInterstitial()
+    }
+
+    private fun showRewardedInterstitial(ad: RewardedInterstitialAd) {
+        val now = System.currentTimeMillis()
+        rewardedInterstitialAd = null
+        lastInterstitialShownAt = now
+        lastFullScreenAdShownAt = now
+        fullScreenShowing = true
+        wentBackgroundAt = 0L
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                endFullScreen()
+                loadRewardedInterstitial()
+                loadInterstitial()
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                endFullScreen()
+                loadRewardedInterstitial()
+            }
+        }
+        ad.show(this) { _ ->
+            grantHdBonus()
+            Toast.makeText(
+                this,
+                "Reward earned: your next HD download skips the ad",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    // ---- Interstitial ad (fallback after a download finishes) ----------------
 
     private fun loadInterstitial() {
-        if (!adsInitialized || interstitialAd != null || loadingInterstitial) return
+        if (!adsInitialized || ProManager.isPro(this) || interstitialAd != null || loadingInterstitial) return
         if (isFinishing || isDestroyed) return
         loadingInterstitial = true
         InterstitialAd.load(
@@ -1683,13 +2671,13 @@ class MainActivity : Activity() {
             object : InterstitialAdLoadCallback() {
                 override fun onAdLoaded(ad: InterstitialAd) {
                     loadingInterstitial = false
-                    if (isFinishing || isDestroyed) return
+                    if (isFinishing || isDestroyed || ProManager.isPro(this@MainActivity)) return
                     interstitialAd = ad
                 }
 
                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                     loadingInterstitial = false
-                    if (!isFinishing && !isDestroyed) {
+                    if (!isFinishing && !isDestroyed && !ProManager.isPro(this@MainActivity)) {
                         handler.postDelayed({ loadInterstitial() }, RETRY_MS)
                     }
                 }
@@ -1697,15 +2685,8 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun maybeShowInterstitial() {
-        if (!isForeground || fullScreenShowing) return
-        if (isFinishing || isDestroyed) return
+    private fun showInterstitialAd(ad: InterstitialAd) {
         val now = System.currentTimeMillis()
-        if (now - lastInterstitialShownAt < INTERSTITIAL_COOLDOWN_MS) return
-        val ad = interstitialAd ?: run {
-            loadInterstitial()
-            return
-        }
         interstitialAd = null
         lastInterstitialShownAt = now
         lastFullScreenAdShownAt = now
@@ -1716,6 +2697,7 @@ class MainActivity : Activity() {
             override fun onAdDismissedFullScreenContent() {
                 endFullScreen()
                 loadInterstitial()
+                loadRewardedInterstitial()
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
@@ -1729,7 +2711,7 @@ class MainActivity : Activity() {
     // ---- Rewarded ad (HD unlock) --------------------------------------------
 
     private fun loadRewarded() {
-        if (!adsInitialized || rewardedAd != null || loadingRewarded) return
+        if (!adsInitialized || ProManager.isPro(this) || rewardedAd != null || loadingRewarded) return
         if (isFinishing || isDestroyed) return
         loadingRewarded = true
         RewardedAd.load(
@@ -1739,13 +2721,13 @@ class MainActivity : Activity() {
             object : RewardedAdLoadCallback() {
                 override fun onAdLoaded(ad: RewardedAd) {
                     loadingRewarded = false
-                    if (isFinishing || isDestroyed) return
+                    if (isFinishing || isDestroyed || ProManager.isPro(this@MainActivity)) return
                     rewardedAd = ad
                 }
 
                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                     loadingRewarded = false
-                    if (!isFinishing && !isDestroyed) {
+                    if (!isFinishing && !isDestroyed && !ProManager.isPro(this@MainActivity)) {
                         handler.postDelayed({ loadRewarded() }, RETRY_MS)
                     }
                 }
@@ -1754,6 +2736,10 @@ class MainActivity : Activity() {
     }
 
     private fun requestRewardedAd(callback: (Boolean) -> Unit) {
+        if (ProManager.isPro(this)) {
+            callback(true)
+            return
+        }
         if (isFinishing || isDestroyed || fullScreenShowing) {
             callback(false)
             return
@@ -1805,6 +2791,18 @@ class MainActivity : Activity() {
 
     // ---- Lifecycle ----------------------------------------------------------
 
+    override fun onStart() {
+        super.onStart()
+        DownloadManager.addListener(downloadListener)
+        refreshMainState()
+        updateSaveLocationUi()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        DownloadManager.removeListener(downloadListener)
+    }
+
     override fun onPause() {
         super.onPause()
         isForeground = false
@@ -1817,7 +2815,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::adView.isInitialized) adView.resume()
+        if (::adView.isInitialized && !ProManager.isPro(this)) adView.resume()
         isForeground = true
 
         val now = System.currentTimeMillis()
@@ -1830,12 +2828,16 @@ class MainActivity : Activity() {
         }
         firstResume = false
         wentBackgroundAt = 0L
+        checkProStateOnResume()
+        updateSaveLocationUi()
+        refreshMainState()
         maybeShowAppOpen()
         if (returning) maybeCheckForUpdates()
         maybeLaunchUpdateInstaller()
     }
 
     override fun onDestroy() {
+        DownloadManager.removeListener(downloadListener)
         handler.removeCallbacksAndMessages(null)
         if (::adView.isInitialized) adView.destroy()
         super.onDestroy()
@@ -1855,6 +2857,11 @@ class MainActivity : Activity() {
         private const val KEY_INSTALL_PROMPT_AT = "install_prompt_at"
         private const val KEY_INSTALL_PROMPT_CODE = "install_prompt_code"
         private const val KEY_INSTALL_PERMISSION_ASKED = "install_permission_asked"
+        private const val KEY_STORAGE_ASKED = "storage_permission_asked"
+
+        private const val REQ_SAVE_TREE = 4117
+        private const val REQ_POST_NOTIFICATIONS = 4118
+        private const val REQ_WRITE_STORAGE = 4119
 
         private const val ENGINE_STARTING = "Preparing downloader…"
 
@@ -1871,7 +2878,6 @@ class MainActivity : Activity() {
         private const val AD_INSTALLER_QUIET_MS = 20_000L
 
         private const val RETRY_MS = 30_000L
-        private const val INTERSTITIAL_DELAY_MS = 900L
         private const val INTERSTITIAL_COOLDOWN_MS = 60_000L
         private const val BACKGROUND_RESUME_MS = 15_000L
         private const val APP_OPEN_COOLDOWN_MS = 15 * 60_000L
