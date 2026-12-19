@@ -42,16 +42,16 @@ jobs:
           name: clippull-android-apk
           path: clippull-android.apk
 
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: android-latest
-          name: clippull Android (latest)
-          body: |
-            Debug-signed APK built from ${{ github.sha }}.
+      - name: Publish APK to android-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view android-latest >/dev/null 2>&1 || \
+            gh release create android-latest --title "clippull Android (latest)" --notes "Debug-signed APK. Install on Android 8+."
+          gh release upload android-latest clippull-android.apk --clobber
+          gh release edit android-latest --latest \
+            --notes "Debug-signed APK built from ${{ github.sha }}.
 
-            Install on Android 8+ (allow installs from unknown sources).
-            If the app can't reach the server, tap the gear and enter your
-            server URL, or set the `SITE_URL` repository variable and rerun.
-          files: clippull-android.apk
-          make_latest: true
-          allowUpdates: true
+          Install on Android 8+ (allow installs from unknown sources).
+          If the app can't reach the server, tap the gear and enter your server URL,
+          or set the SITE_URL repository variable and rerun."
