@@ -22,7 +22,7 @@ jobs:
         run: |
           cd /tmp/usque
           ./usque register --help || true
-          timeout 60 ./usque register 2>&1 | tail -20 || true
+          printf 'y\n' | timeout 90 ./usque register 2>&1 | tail -20 || true
           ls -la
           nohup ./usque socks -b 127.0.0.1 -p 1080 > /tmp/usque-socks.log 2>&1 &
           sleep 5
@@ -42,5 +42,5 @@ jobs:
             fi
           done
           echo "===== download via WARP ====="
-          timeout 150 yt-dlp --proxy "$PROXY" --no-warnings -f "bv*[height<=360]+ba/b[height<=360]" --merge-output-format mp4 -o /tmp/opencode? -o "/tmp/test-%(id)s.%(ext)s" "$URL" 2>&1 | tail -6
+          timeout 150 yt-dlp --proxy "$PROXY" --no-warnings -f "bv*[height<=360]+ba/b[height<=360]" --merge-output-format mp4 -o "/tmp/test-%(id)s.%(ext)s" "$URL" 2>&1 | tail -6
           ls -la /tmp/test-* 2>/dev/null || true
