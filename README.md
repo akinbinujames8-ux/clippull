@@ -184,7 +184,7 @@ downloads through MediaStore into `Downloads/clippull`.
 
 See [DEPLOY.md](DEPLOY.md) for the website's live setup: this machine's backend
 and a free Cloudflare quick tunnel, started with `./start.sh`. The Android app
-(v1.7+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
+(v1.8+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
 depend on this server or tunnel at all. Browsers use the URL printed by
 `./start.sh`.
 

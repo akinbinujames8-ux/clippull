@@ -576,7 +576,7 @@ class MainActivity : Activity() {
                     downloadBtn.isEnabled = true
                     downloadBtn.text = "Download"
                     setStatus(null)
-                    showError("HD ad was not finished. Pick a lower quality or try again.")
+                    showError("HD ad wasn't available yet or wasn't finished. Try again in a moment.")
                 } else {
                     setStatus(null)
                     startDownload(option)
