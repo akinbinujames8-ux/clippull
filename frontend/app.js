@@ -15,10 +15,16 @@ const errorBox = document.getElementById("error");
 const progress = document.getElementById("progress");
 const progressBar = document.getElementById("progress-bar");
 const progressText = document.getElementById("progress-text");
+const hdNote = document.getElementById("hd-note");
+
+const nativeAds =
+  window.Clippull && typeof window.Clippull.requestRewarded === "function" ? window.Clippull : null;
+const HD_MIN_HEIGHT = 1080;
 
 let currentUrl = null;
 let infoController = null;
 let activeSource = null;
+let hdAvailable = false;
 
 function extractUrl(text) {
   const match = text.match(/https?:\/\/[^\s<>"']+/i);
@@ -140,16 +146,25 @@ function renderResult(data, url) {
     Array.isArray(data.options) && data.options.length
       ? data.options
       : (Array.isArray(data.heights) ? data.heights : []).map((height) => ({ height, size: null }));
+  hdAvailable = options.some((option) => Number(option.height) >= HD_MIN_HEIGHT);
+  const gatedBest = Boolean(nativeAds && hdAvailable);
   const videoLabel = options.length ? "Best quality (video)" : "Best available (video)";
-  quality.append(new Option(videoLabel, "best"));
+  quality.append(new Option(`${videoLabel}${gatedBest ? " · HD ad" : ""}`, "best"));
   for (const option of options) {
     const size = formatBytes(option.size);
     const label = option.width ? `${option.width}×${option.height}` : `${option.height}p`;
-    quality.append(new Option(`${label} video${size ? ` · ~${size}` : ""}`, String(option.height)));
+    const gated = Boolean(nativeAds && Number(option.height) >= HD_MIN_HEIGHT);
+    quality.append(
+      new Option(
+        `${label} video${size ? ` · ~${size}` : ""}${gated ? " · HD ad" : ""}`,
+        String(option.height),
+      ),
+    );
   }
   if (data.has_audio) {
     quality.append(new Option("Audio only (MP3)", "audio"));
   }
+  hdNote.hidden = !gatedBest;
 
   setStatus("");
   result.hidden = false;
@@ -213,6 +228,22 @@ downloadBtn.addEventListener("click", async () => {
   const choice = quality.value;
   const payload = { url: currentUrl, kind: choice === "audio" ? "audio" : "video" };
   if (choice !== "audio" && choice !== "best") payload.height = Number(choice);
+
+  const wantsHd =
+    nativeAds &&
+    payload.kind === "video" &&
+    (Number(payload.height) >= HD_MIN_HEIGHT || (choice === "best" && hdAvailable));
+  if (wantsHd) {
+    downloadBtn.disabled = true;
+    downloadBtn.textContent = "HD ad…";
+    setStatus("HD unlocks after a short ad…");
+    const rewarded = await requestRewardedAd();
+    finishDownload();
+    if (!rewarded) {
+      setStatus("HD ad was not finished. Pick a lower quality or try again.");
+      return;
+    }
+  }
 
   downloadBtn.disabled = true;
   downloadBtn.textContent = "starting…";
@@ -286,6 +317,28 @@ function closeSource() {
 function finishDownload() {
   downloadBtn.disabled = false;
   downloadBtn.textContent = "download";
+}
+
+function requestRewardedAd() {
+  return new Promise((resolve) => {
+    if (!nativeAds) {
+      resolve(true);
+      return;
+    }
+    let settled = false;
+    const finish = (rewarded) => {
+      if (settled) return;
+      settled = true;
+      window.__clippullReward = undefined;
+      resolve(Boolean(rewarded));
+    };
+    window.__clippullReward = finish;
+    try {
+      nativeAds.requestRewarded();
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 function triggerFile(id) {

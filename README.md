@@ -117,24 +117,43 @@ social bars/popunders. See [ads/README.md](ads/README.md).
 
 ## Android app (AdMob)
 
-`android/` is a WebView wrapper with a native AdMob banner. GitHub Actions
-builds it on every push that touches `android/` and attaches the APK to the
+`android/` is a WebView wrapper with native AdMob ads. GitHub Actions builds
+it on every push that touches `android/` and attaches the APK to the
 `android-latest` release:
 
 ```
 https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-android.apk
 ```
 
-Install on Android 8+ (allow installs from unknown sources). The app ships with
-Google's AdMob **test** IDs and the current tunnel URL. To use your own:
+Install on Android 8+ (allow installs from unknown sources).
+
+### Ad placements in the app
+
+| Format | Placement | Frequency |
+|---|---|---|
+| Adaptive banner | Anchored under the WebView | Always |
+| App Open | Cold start, and return after 15s+ away | At most once per 15 min |
+| Interstitial | After a download is handed to Download Manager | At most once per 60s |
+| Rewarded | Opt-in to unlock HD (1080p+) in the app | User-triggered |
+
+HD options are labeled "HD ad" in the app; lower qualities and MP3 stay free.
+The app also requests Google UMP consent before loading ads, so EEA/UK users
+get the required consent form.
+
+The app ships with Google's AdMob **test** IDs and the current tunnel URL. To
+use your own:
 
 - Repository variable `SITE_URL` — your deployed server, e.g. the Render URL
 - Repository secret `ADMOB_APP_ID` — `ca-app-pub-…~…`
-- Repository secret `ADMOB_BANNER_ID` — `ca-app-pub-…/…`
+- Repository secret `ADMOB_BANNER_ID` — banner unit, `ca-app-pub-…/…`
+- Repository secret `ADMOB_APP_OPEN_ID` — App Open unit
+- Repository secret `ADMOB_INTERSTITIAL_ID` — Interstitial unit
+- Repository secret `ADMOB_REWARDED_ID` — Rewarded unit
 
-Then re-run the **Android APK** workflow. Register the AdMob app with package
-name `com.clippull.app`. The APK is debug-signed; Play Store distribution needs
-a release keystore.
+Any secret left unset falls back to Google's test unit. Create all four units
+under the same AdMob app (package `com.clippull.app`), then re-run the **Android
+APK** workflow. The APK is debug-signed; Play Store distribution needs a
+release keystore.
 
 The gear in the top-right corner of the app lets you change the server URL at
 runtime without rebuilding.

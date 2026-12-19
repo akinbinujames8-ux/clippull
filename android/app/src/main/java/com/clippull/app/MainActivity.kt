@@ -9,9 +9,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.DownloadListener
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -24,10 +27,22 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.FullScreenContentCallback
+import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.appopen.AppOpenAd
+import com.google.android.gms.ads.interstitial.InterstitialAd
+import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+import com.google.android.gms.ads.rewarded.RewardedAd
+import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.ump.ConsentInformation
+import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.FormError
+import com.google.android.ump.UserMessagingPlatform
 
 class MainActivity : Activity() {
 
@@ -35,10 +50,34 @@ class MainActivity : Activity() {
     private lateinit var adView: AdView
     private var dialogShown = false
 
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var consentInformation: ConsentInformation? = null
+    private var adsInitializing = false
+    private var adsInitialized = false
+
+    private var appOpenAd: AppOpenAd? = null
+    private var interstitialAd: InterstitialAd? = null
+    private var rewardedAd: RewardedAd? = null
+    private var loadingAppOpen = false
+    private var loadingInterstitial = false
+    private var loadingRewarded = false
+
+    private var fullScreenShowing = false
+    private var rewardedEarned = false
+    private var appOpenEligible = false
+    private var isForeground = false
+    private var firstResume = true
+    private var wentBackgroundAt = 0L
+    private var lastAppOpenShownAt = 0L
+    private var lastInterstitialShownAt = 0L
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        MobileAds.initialize(this) {}
+
+        lastAppOpenShownAt = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getLong(KEY_APP_OPEN_SHOWN_AT, 0L)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -58,8 +97,9 @@ class MainActivity : Activity() {
                 loadWithOverviewMode = true
                 useWideViewPort = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                userAgentString = "$userAgentString ClippullApp/1.0"
+                userAgentString = "$userAgentString ClippullApp/1.1"
             }
+            addJavascriptInterface(AdBridge(), "Clippull")
             webViewClient = ClippullClient()
             webChromeClient = WebChromeClient()
             setDownloadListener(DownloadListener { url, _, contentDisposition, mimeType, _ ->
@@ -108,12 +148,269 @@ class MainActivity : Activity() {
         )
         setContentView(container)
 
+        gatherConsent()
+    }
+
+    // ---- Consent (Google UMP) + SDK init ------------------------------------
+
+    private fun gatherConsent() {
+        val params = ConsentRequestParameters.Builder().build()
+        val info = UserMessagingPlatform.getConsentInformation(this)
+        consentInformation = info
+
+        info.requestConsentInfoUpdate(
+            this,
+            params,
+            object : ConsentInformation.OnConsentInfoUpdateSuccessListener {
+                override fun onConsentInfoUpdateSuccess() {
+                    UserMessagingPlatform.loadAndShowConsentFormIfRequired(this@MainActivity) { formError: FormError? ->
+                        if (formError != null) {
+                            // Consent form couldn't be shown; only request ads if allowed.
+                        }
+                        if (info.canRequestAds()) initializeAdsIfNeeded()
+                    }
+                }
+            },
+            object : ConsentInformation.OnConsentInfoUpdateFailureListener {
+                override fun onConsentInfoUpdateFailure(requestError: FormError?) {
+                    if (info.canRequestAds()) initializeAdsIfNeeded()
+                }
+            },
+        )
+
+        if (info.canRequestAds()) initializeAdsIfNeeded()
+    }
+
+    private fun initializeAdsIfNeeded() {
+        if (adsInitialized || adsInitializing || isFinishing || isDestroyed) return
+        adsInitializing = true
+        MobileAds.initialize(this) {
+            adsInitializing = false
+            if (isFinishing || isDestroyed) return@initialize
+            adsInitialized = true
+            loadBanner()
+            loadAppOpen()
+            loadInterstitial()
+            loadRewarded()
+        }
+    }
+
+    private fun loadBanner() {
+        if (!::adView.isInitialized) return
         adView.post {
-            val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
-            adView.setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, widthDp))
+            if (isFinishing || isDestroyed) return@post
+            val widthDp =
+                (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
+            adView.setAdSize(
+                AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, widthDp),
+            )
             adView.loadAd(AdRequest.Builder().build())
         }
     }
+
+    // ---- App Open ad --------------------------------------------------------
+
+    private fun loadAppOpen() {
+        if (!adsInitialized || appOpenAd != null || loadingAppOpen) return
+        if (isFinishing || isDestroyed) return
+        loadingAppOpen = true
+        AppOpenAd.load(
+            this,
+            BuildConfig.ADMOB_APP_OPEN_ID,
+            AdRequest.Builder().build(),
+            AppOpenAd.APP_OPEN_AD_ORIENTATION_PORTRAIT,
+            object : AppOpenAdLoadCallback() {
+                override fun onAdLoaded(ad: AppOpenAd) {
+                    loadingAppOpen = false
+                    if (isFinishing || isDestroyed) return
+                    appOpenAd = ad
+                    maybeShowAppOpen()
+                }
+
+                override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    loadingAppOpen = false
+                    if (!isFinishing && !isDestroyed) {
+                        handler.postDelayed({ loadAppOpen() }, RETRY_MS)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun maybeShowAppOpen() {
+        if (!isForeground || !appOpenEligible || fullScreenShowing) return
+        if (isFinishing || isDestroyed) return
+        val now = System.currentTimeMillis()
+        if (now - lastAppOpenShownAt < APP_OPEN_COOLDOWN_MS) {
+            appOpenEligible = false
+            return
+        }
+        val ad = appOpenAd ?: return
+        appOpenAd = null
+        appOpenEligible = false
+        fullScreenShowing = true
+        wentBackgroundAt = 0L
+        lastAppOpenShownAt = now
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_APP_OPEN_SHOWN_AT, now)
+            .apply()
+
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                endFullScreen()
+                loadAppOpen()
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                endFullScreen()
+                loadAppOpen()
+            }
+        }
+        ad.show(this)
+    }
+
+    // ---- Interstitial ad (after a download is queued) -----------------------
+
+    private fun loadInterstitial() {
+        if (!adsInitialized || interstitialAd != null || loadingInterstitial) return
+        if (isFinishing || isDestroyed) return
+        loadingInterstitial = true
+        InterstitialAd.load(
+            this,
+            BuildConfig.ADMOB_INTERSTITIAL_ID,
+            AdRequest.Builder().build(),
+            object : InterstitialAdLoadCallback() {
+                override fun onAdLoaded(ad: InterstitialAd) {
+                    loadingInterstitial = false
+                    if (isFinishing || isDestroyed) return
+                    interstitialAd = ad
+                }
+
+                override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    loadingInterstitial = false
+                    if (!isFinishing && !isDestroyed) {
+                        handler.postDelayed({ loadInterstitial() }, RETRY_MS)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun maybeShowInterstitial() {
+        if (!isForeground || fullScreenShowing) return
+        if (isFinishing || isDestroyed) return
+        val now = System.currentTimeMillis()
+        if (now - lastInterstitialShownAt < INTERSTITIAL_COOLDOWN_MS) return
+        val ad = interstitialAd ?: run {
+            loadInterstitial()
+            return
+        }
+        interstitialAd = null
+        lastInterstitialShownAt = now
+        fullScreenShowing = true
+        wentBackgroundAt = 0L
+
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                endFullScreen()
+                loadInterstitial()
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                endFullScreen()
+                loadInterstitial()
+            }
+        }
+        ad.show(this)
+    }
+
+    // ---- Rewarded ad (HD unlock, triggered from the web UI) -----------------
+
+    inner class AdBridge {
+        @JavascriptInterface
+        fun requestRewarded() {
+            runOnUiThread { showRewarded() }
+        }
+    }
+
+    private fun loadRewarded() {
+        if (!adsInitialized || rewardedAd != null || loadingRewarded) return
+        if (isFinishing || isDestroyed) return
+        loadingRewarded = true
+        RewardedAd.load(
+            this,
+            BuildConfig.ADMOB_REWARDED_ID,
+            AdRequest.Builder().build(),
+            object : RewardedAdLoadCallback() {
+                override fun onAdLoaded(ad: RewardedAd) {
+                    loadingRewarded = false
+                    if (isFinishing || isDestroyed) return
+                    rewardedAd = ad
+                }
+
+                override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    loadingRewarded = false
+                    if (!isFinishing && !isDestroyed) {
+                        handler.postDelayed({ loadRewarded() }, RETRY_MS)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun showRewarded() {
+        if (isFinishing || isDestroyed) return
+        if (fullScreenShowing) {
+            sendRewardResult(false)
+            return
+        }
+        val ad = rewardedAd
+        if (ad == null) {
+            loadRewarded()
+            sendRewardResult(false)
+            return
+        }
+        rewardedAd = null
+        rewardedEarned = false
+        fullScreenShowing = true
+        wentBackgroundAt = 0L
+
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                if (!rewardedEarned) sendRewardResult(false)
+                rewardedEarned = false
+                endFullScreen()
+                loadRewarded()
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                rewardedEarned = false
+                sendRewardResult(false)
+                endFullScreen()
+                loadRewarded()
+            }
+        }
+        ad.show(this) {
+            rewardedEarned = true
+            sendRewardResult(true)
+        }
+    }
+
+    private fun sendRewardResult(rewarded: Boolean) {
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript(
+            "window.__clippullReward && window.__clippullReward($rewarded)",
+            null,
+        )
+    }
+
+    private fun endFullScreen() {
+        fullScreenShowing = false
+        wentBackgroundAt = 0L
+    }
+
+    // ---- WebView plumbing ---------------------------------------------------
 
     private fun currentSiteUrl(): String =
         getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -162,6 +459,7 @@ class MainActivity : Activity() {
             }
             (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
             Toast.makeText(this, "Downloading $filename", Toast.LENGTH_SHORT).show()
+            handler.postDelayed({ maybeShowInterstitial() }, INTERSTITIAL_DELAY_MS)
         } catch (error: Exception) {
             Toast.makeText(this, "Could not start the download", Toast.LENGTH_SHORT).show()
         }
@@ -210,18 +508,36 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        super.onPause()
+        isForeground = false
+        if (!fullScreenShowing) {
+            wentBackgroundAt = System.currentTimeMillis()
+            appOpenEligible = false
+        }
         if (::webView.isInitialized) webView.onPause()
         if (::adView.isInitialized) adView.pause()
-        super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
         if (::webView.isInitialized) webView.onResume()
         if (::adView.isInitialized) adView.resume()
+        isForeground = true
+
+        val now = System.currentTimeMillis()
+        val cameBack = !firstResume &&
+            wentBackgroundAt > 0L &&
+            now - wentBackgroundAt >= BACKGROUND_RESUME_MS
+        if ((firstResume || cameBack) && now - lastAppOpenShownAt >= APP_OPEN_COOLDOWN_MS) {
+            appOpenEligible = true
+        }
+        firstResume = false
+        wentBackgroundAt = 0L
+        maybeShowAppOpen()
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         if (::adView.isInitialized) adView.destroy()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
@@ -230,5 +546,12 @@ class MainActivity : Activity() {
     companion object {
         private const val PREFS = "settings"
         private const val KEY_URL = "site_url"
+        private const val KEY_APP_OPEN_SHOWN_AT = "app_open_shown_at"
+
+        private const val RETRY_MS = 30_000L
+        private const val INTERSTITIAL_DELAY_MS = 900L
+        private const val INTERSTITIAL_COOLDOWN_MS = 60_000L
+        private const val BACKGROUND_RESUME_MS = 15_000L
+        private const val APP_OPEN_COOLDOWN_MS = 15 * 60_000L
     }
 }

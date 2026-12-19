@@ -28,6 +28,21 @@ val admobBannerId = envOrProperty(
     "admobBannerId",
     "ca-app-pub-3940256099942544/6300978111",
 )
+val admobAppOpenId = envOrProperty(
+    "ADMOB_APP_OPEN_ID",
+    "admobAppOpenId",
+    "ca-app-pub-3940256099942544/9257395921",
+)
+val admobInterstitialId = envOrProperty(
+    "ADMOB_INTERSTITIAL_ID",
+    "admobInterstitialId",
+    "ca-app-pub-3940256099942544/1033173712",
+)
+val admobRewardedId = envOrProperty(
+    "ADMOB_REWARDED_ID",
+    "admobRewardedId",
+    "ca-app-pub-3940256099942544/5224354917",
+)
 
 android {
     namespace = "com.clippull.app"
@@ -37,12 +52,15 @@ android {
         applicationId = "com.clippull.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         manifestPlaceholders["admobAppId"] = admobAppId
         buildConfigField("String", "SITE_URL", "\"${escaped(siteUrl)}\"")
         buildConfigField("String", "ADMOB_BANNER_ID", "\"${escaped(admobBannerId)}\"")
+        buildConfigField("String", "ADMOB_APP_OPEN_ID", "\"${escaped(admobAppOpenId)}\"")
+        buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${escaped(admobInterstitialId)}\"")
+        buildConfigField("String", "ADMOB_REWARDED_ID", "\"${escaped(admobRewardedId)}\"")
     }
 
     buildTypes {
@@ -68,4 +86,5 @@ android {
 
 dependencies {
     implementation("com.google.android.gms:play-services-ads:23.2.0")
+    implementation("com.google.android.ump:user-messaging-platform:3.2.0")
 }
