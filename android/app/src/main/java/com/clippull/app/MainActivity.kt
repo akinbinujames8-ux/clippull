@@ -7,12 +7,14 @@ import android.app.DownloadManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
@@ -53,7 +55,15 @@ class MainActivity : Activity() {
 
     private lateinit var webView: WebView
     private lateinit var adView: AdView
+    private lateinit var loadingView: TextView
     private var dialogShown = false
+    private var loadRetryCount = 0
+    private var pageFailed = false
+
+    private val reloadRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) webView.loadUrl(currentSiteUrl())
+    }
+    private val updateRetryRunnable = Runnable { maybeShowUpdateDialog() }
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -110,7 +120,7 @@ class MainActivity : Activity() {
                 loadWithOverviewMode = true
                 useWideViewPort = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                userAgentString = "$userAgentString ClippullApp/1.2"
+                userAgentString = "$userAgentString ClippullApp/1.4"
             }
             addJavascriptInterface(AdBridge(), "Clippull")
             webViewClient = ClippullClient()
@@ -148,6 +158,22 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
+
+        loadingView = TextView(this).apply {
+            text = "Loading clippull…"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFE2E8F0.toInt())
+            setBackgroundColor(Color.rgb(11, 18, 32))
+        }
+        container.addView(
+            loadingView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
         container.addView(
             settingsButton,
             FrameLayout.LayoutParams(
@@ -216,8 +242,13 @@ class MainActivity : Activity() {
     }
 
     private fun maybeShowUpdateDialog() {
-        if (!isForeground || fullScreenShowing || updateDialogShowing) return
+        if (!isForeground || updateDialogShowing) return
         if (isFinishing || isDestroyed) return
+        if (fullScreenShowing) {
+            handler.removeCallbacks(updateRetryRunnable)
+            handler.postDelayed(updateRetryRunnable, UPDATE_PROMPT_RETRY_MS)
+            return
+        }
         val update = pendingUpdate ?: return
         val now = System.currentTimeMillis()
         if (update.versionCode == lastUpdatePromptCode &&
@@ -581,6 +612,7 @@ class MainActivity : Activity() {
     private fun endFullScreen() {
         fullScreenShowing = false
         wentBackgroundAt = 0L
+        maybeShowUpdateDialog()
     }
 
     // ---- WebView plumbing ---------------------------------------------------
@@ -611,6 +643,8 @@ class MainActivity : Activity() {
                         .putString(KEY_URL, value)
                         .apply()
                     dialogShown = false
+                    loadRetryCount = 0
+                    loadingView.visibility = View.VISIBLE
                     webView.loadUrl(value)
                 } else {
                     Toast.makeText(this, "Enter an http(s) URL", Toast.LENGTH_SHORT).show()
@@ -661,19 +695,35 @@ class MainActivity : Activity() {
             }
         }
 
+        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+            pageFailed = false
+        }
+
         override fun onReceivedError(
             view: WebView,
             request: WebResourceRequest,
             error: WebResourceError,
         ) {
-            if (request.isForMainFrame && !dialogShown) {
+            if (!request.isForMainFrame) return
+            pageFailed = true
+            if (loadRetryCount < MAX_LOAD_RETRIES) {
+                loadRetryCount++
+                handler.removeCallbacks(reloadRunnable)
+                handler.postDelayed(reloadRunnable, LOAD_RETRY_MS)
+                return
+            }
+            if (!dialogShown) {
                 dialogShown = true
+                if (::loadingView.isInitialized) loadingView.visibility = View.GONE
                 showServerDialog()
             }
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
+            if (pageFailed) return
             dialogShown = false
+            loadRetryCount = 0
+            if (::loadingView.isInitialized) loadingView.visibility = View.GONE
         }
     }
 
@@ -745,6 +795,9 @@ class MainActivity : Activity() {
         private const val UPDATE_CHECK_START_DELAY_MS = 3000L
         private const val UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
         private const val UPDATE_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000L
+        private const val UPDATE_PROMPT_RETRY_MS = 4000L
+        private const val MAX_LOAD_RETRIES = 3
+        private const val LOAD_RETRY_MS = 3000L
 
         private const val RETRY_MS = 30_000L
         private const val INTERSTITIAL_DELAY_MS = 900L

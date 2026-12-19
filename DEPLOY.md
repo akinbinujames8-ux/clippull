@@ -44,10 +44,18 @@ address and can build this repo's `Dockerfile` as-is. `render.yaml` is included.
    `SITE_URL` to the Render URL, then run the **Android APK** workflow. Existing
    installs receive that build through the in-app update prompt.
 
-Once Render is live, every push to `master` redeploys the backend and frontend
-(`autoDeploy: true`), so all app users get web-side changes on their next launch
-without installing a new APK. Native shell changes are delivered through the
-in-app update dialog described in the README.
+Every push to `master` should redeploy the backend and frontend. If Render's
+GitHub auto-deploy is not firing, copy the service's **Deploy Hook** URL
+(Settings → Build & Deploy → Deploy Hook) and save it as the GitHub secret
+`RENDER_DEPLOY_HOOK`; the `Deploy Render` workflow then triggers a deploy on
+every push. All app users get web-side changes on their next launch without
+installing a new APK; native shell changes are delivered through the in-app
+update dialog described in the README.
+
+The Docker image includes `usque` (free Cloudflare WARP in userspace): the
+entrypoint registers a WARP device and starts a local SOCKS5 proxy, and yt-dlp
+uses it via `YTDLP_PROXY`. This is what lets YouTube work from Render's
+datacenter IP; check `/api/health` for `"proxy": true`.
 
 Free-tier caveats:
 

@@ -158,10 +158,12 @@ APK** workflow.
 ### Online updates
 
 - **Web UI / backend changes** (`frontend/`, `backend/`): push to `master` and
-  deploy (Render auto-deploys on push). The app is a WebView shell, so every
-  installed user gets the new UI on the next launch — no APK needed. Frontend
-  assets are served with `Cache-Control: no-cache` and version query strings, so
-  WebViews revalidate instead of reusing stale JS/CSS.
+  deploy. The app is a WebView shell, so every installed user gets the new UI on
+  the next launch — no APK needed. Frontend assets are served with
+  `Cache-Control: no-cache` and version query strings, so WebViews revalidate
+  instead of reusing stale JS/CSS. To deploy Render automatically on every push,
+  add the Render **Deploy Hook** URL as the `RENDER_DEPLOY_HOOK` GitHub secret
+  (the `Deploy Render` workflow calls it).
 - **Native shell changes** (`android/`): bump `versionCode` and `versionName`
   in `android/app/build.gradle.kts`, then push. Actions builds a
   **release-signed** APK and publishes `clippull-version.json` + the APK to the
@@ -188,6 +190,18 @@ See [DEPLOY.md](DEPLOY.md) for the live Cloudflare tunnel, a permanent free
 subdomain on Render, and custom-domain options. For online updates to reach
 every user reliably, point the app at a stable server URL (Render) via the
 `SITE_URL` repository variable — the quick tunnel hostname changes on restart.
+
+YouTube blocks plain datacenter IPs ("Sign in to confirm you're not a bot").
+The `Dockerfile` therefore installs `usque`, registers a free Cloudflare WARP
+device at container start, exposes it as a local SOCKS5 proxy on
+`127.0.0.1:1080`, and sets `YTDLP_PROXY=socks5h://127.0.0.1:1080`. The backend
+routes yt-dlp through that proxy whenever the port is listening, so YouTube and
+other sites work from Render (and any datacenter host) without cookies. If WARP
+cannot register, downloads fall back to a direct connection. Deno is installed
+as yt-dlp's JavaScript runtime.
+
+The `Keep server awake` workflow pings `/api/health` every 5 minutes during
+05:00-01:00 WAT so Render's free instance does not sleep during the day.
 
 ## Notes
 
