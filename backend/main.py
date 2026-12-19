@@ -47,6 +47,7 @@ AD_TOP_FILE = os.getenv("AD_TOP_FILE", "").strip()
 AD_BOTTOM_FILE = os.getenv("AD_BOTTOM_FILE", "").strip()
 AD_GLOBAL_FILE = os.getenv("AD_GLOBAL_FILE", "").strip()
 ADS_TXT = os.getenv("ADS_TXT", "").strip()
+YTDLP_YOUTUBE_CLIENTS = os.getenv("YTDLP_YOUTUBE_CLIENTS", "").strip()
 
 
 def _env_int(name: str, default: int, low: int, high: int) -> int:
@@ -268,6 +269,14 @@ class DownloadRequest(UrlRequest):
         return value
 
 
+def _youtube_args(clients: str | None = None) -> dict[str, Any]:
+    raw = (clients if clients is not None else YTDLP_YOUTUBE_CLIENTS).strip()
+    values = [value.strip() for value in raw.split(",") if value.strip()]
+    if not values:
+        return {}
+    return {"extractor_args": {"youtube": {"player_client": values}}}
+
+
 def _base_opts() -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
@@ -281,6 +290,7 @@ def _base_opts() -> dict[str, Any]:
         "concurrent_fragment_downloads": 4,
         "windowsfilenames": True,
     }
+    opts.update(_youtube_args())
     if COOKIES_FILE and Path(COOKIES_FILE).is_file():
         opts["cookiefile"] = COOKIES_FILE
     if FFMPEG_PATH:
@@ -567,6 +577,27 @@ async def ads_txt() -> PlainTextResponse:
         publisher = ADSENSE_CLIENT.removeprefix("ca-")
         return PlainTextResponse(f"google.com, {publisher}, DIRECT, f08c47fec0942fa0\n")
     raise HTTPException(status_code=404, detail="No ad network configured.")
+
+
+@app.get("/api/debug/youtube", include_in_schema=False)
+async def debug_youtube(url: str, client: str = "") -> dict[str, Any]:
+    opts = _base_opts() | _youtube_args(client)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(validate_public_url(url), download=False)
+        picked = _pick_video(info)
+        return {
+            "ok": True,
+            "client": client or "default",
+            "title": picked.get("title"),
+            "formats": len(picked.get("formats") or []),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "client": client or "default",
+            "error": _clean_error(str(exc)),
+        }
 
 
 @app.get("/api/health")
