@@ -1,82 +1,62 @@
 # Deploying clippull
 
-## Live right now (temporary URL)
+## Live setup: this machine + Cloudflare tunnel
 
-The app is running on this machine behind a free Cloudflare quick tunnel:
+The app runs on this machine and is exposed through a free Cloudflare quick
+tunnel:
 
 - Local: `http://127.0.0.1:8000`
-- Public: the `https://*.trycloudflare.com` URL printed by `./start.sh`
+- Public: the `https://*.trycloudflare.com` URL printed by `./start.sh` and
+  saved in `.tunnel.log`
 
-Start or restart both the server and the tunnel:
+Start (or repair) the whole stack — WARP proxy, backend and tunnel — with one
+command:
 
 ```bash
 cd /home/ubuntu/clippull
 ./start.sh
 ```
 
-A quick tunnel is free, needs no account, and gives real HTTPS, but the
-hostname is random and changes every time the tunnel restarts. It also dies
-with the machine (or when Android kills the background process). Good for
-showing the site to someone today, not for a permanent address.
+`start.sh` does three things:
 
----
+1. **Local WARP proxy** — if no working proxy is listening on
+   `127.0.0.1:1080`, it downloads `usque` into `~/.cache/clippull-warp`,
+   registers a free Cloudflare WARP device (config cached there too) and starts
+   the SOCKS5 proxy. The backend then uses it through
+   `YTDLP_PROXY=socks5h://127.0.0.1:1080`, which is what lets YouTube work from
+   this datacenter IP without cookies.
+2. **Backend** — starts `./run.sh` (FastAPI/uvicorn) on port 8000 and waits for
+   `/api/health` to answer with `"proxy": true`.
+3. **Tunnel** — starts `cloudflared tunnel --url http://127.0.0.1:8000`. If a
+   tunnel process exists but its public URL no longer answers, it is replaced
+   and a fresh URL is printed.
 
-## Permanent free URL: Render (free subdomain, no domain purchase)
+After a machine reboot or tunnel restart, the `trycloudflare.com` hostname
+changes:
 
-Render's free web-service tier gives you a stable `https://<name>.onrender.com`
-address and can build this repo's `Dockerfile` as-is. `render.yaml` is included.
-
-1. Push this folder to a GitHub repository (it is already a git repo):
+1. Run `./start.sh` and copy the printed public URL.
+2. Update the app's server URL so current and future installs use it:
 
    ```bash
-   cd /home/ubuntu/clippull
-   git add -A && git commit -m "clippull"
-   gh repo create clippull --private --source=. --push   # or push manually
+   gh variable set SITE_URL --body "https://<new-url>.trycloudflare.com"
    ```
 
-2. Create a free account at <https://render.com>.
-3. **New → Blueprint**, pick the repo (or open
-   <https://render.com/deploy?repo=https://github.com/akinbinujames8-ux/clippull>).
-   Render reads `render.yaml` and deploys.
-4. You get a stable URL like `https://clippull.onrender.com` (rename the service
-   to change it).
-5. Point the Android app at it and rebuild once: set the repository variable
-   `SITE_URL` to the Render URL, then run the **Android APK** workflow. Existing
-   installs receive that build through the in-app update prompt.
+   Then rerun the **Android APK** workflow (Actions → Android APK → Run
+   workflow) after bumping `versionCode`/`versionName` in
+   `android/app/build.gradle.kts`; installed apps get the update prompt from
+   GitHub. For an immediate fix on one phone, use the gear icon in the app and
+   paste the new URL.
 
-Every push to `master` should redeploy the backend and frontend. If Render's
-GitHub auto-deploy is not firing, copy the service's **Deploy Hook** URL
-(Settings → Build & Deploy → Deploy Hook) and save it as the GitHub secret
-`RENDER_DEPLOY_HOOK`; the `Deploy Render` workflow then triggers a deploy on
-every push. All app users get web-side changes on their next launch without
-installing a new APK; native shell changes are delivered through the in-app
-update dialog described in the README.
-
-The Docker image includes `usque` (free Cloudflare WARP in userspace): the
-entrypoint registers a WARP device and starts a local SOCKS5 proxy, and yt-dlp
-uses it via `YTDLP_PROXY`. This is what lets YouTube work from Render's
-datacenter IP; check `/api/health` for `"proxy": true`.
-
-Free-tier caveats:
-
-- 512 MB RAM — fine for clips, tight for very large 4K files.
-- The instance sleeps after ~15 minutes idle; the next visit takes ~30–60 s
-  to wake. Progress requests keep it awake while a download runs.
-- 100 GB/month outbound on the free plan.
-
-Koyeb and Railway work the same way if you prefer their free subdomains.
-For a completely free custom name, a hosting platform's subdomain is the
-realistic route — no free registry can point at a machine behind CGNAT.
+A quick tunnel is free and needs no account, but the hostname is random and it
+dies with this machine or the cloudflared process. Keep `./start.sh` handy to
+bring it back.
 
 ---
 
-## Custom domain via a Cloudflare named tunnel
+## Optional: permanent URL with a Cloudflare named tunnel
 
-Free subdomain registries (is-a.dev, js.org, …) only hand out DNS records
-through a GitHub pull request. A Cloudflare **named** tunnel needs a zone in
-your Cloudflare account, so this route needs *a domain you control* — the
-registries alone are not enough. If you own one (even a ~$1/year TLD), this is
-the cleanest permanent setup:
+If you own a domain (even a ~$1/year TLD), a named tunnel gives you a stable
+hostname that survives restarts:
 
 ```bash
 cloudflared tunnel login                 # pick the domain in Cloudflare
@@ -91,6 +71,16 @@ The tunnel survives reboots if you install it as a service:
 ```bash
 sudo cloudflared service install
 ```
+
+---
+
+## Optional: any Docker host
+
+The included `Dockerfile` bundles ffmpeg, Deno and `usque` (WARP). Its
+entrypoint registers WARP automatically and serves the app on `$PORT`
+(default 8000). It has been tested end-to-end under 256 MB RAM / 0.25 CPU, so
+it also fits small free Docker tiers (e.g. Back4app Containers, which deploys
+straight from GitHub). `/api/health` reports `"proxy": true` when WARP is up.
 
 ---
 
@@ -116,7 +106,6 @@ The two ad slots stay hidden until these are set:
 | `ADSENSE_SLOT_TOP` | `1234567890` | AdSense → Ads → By ad unit |
 | `ADSENSE_SLOT_BOTTOM` | `0987654321` | AdSense → Ads → By ad unit |
 
-On Render, set them under **Environment** (the blueprint asks for them on
-first deploy). `/ads.txt` is generated from `ADSENSE_CLIENT` automatically.
-AdSense approval is separate from deployment and can take days; tool-only
-pages with little text are often rejected.
+`/ads.txt` is generated from `ADSENSE_CLIENT` automatically. AdSense approval
+is separate from deployment and can take days; tool-only pages with little text
+are often rejected.

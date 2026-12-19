@@ -280,7 +280,7 @@ def _youtube_args(clients: str | None = None) -> dict[str, Any]:
 
 
 def _proxy_available() -> bool:
-    """Use YTDLP_PROXY when its local port is listening (e.g. WARP on Render)."""
+    """Use YTDLP_PROXY when its local port is listening (e.g. local WARP proxy)."""
     if not YTDLP_PROXY:
         return False
     now = time.monotonic()

@@ -141,10 +141,11 @@ HD options are labeled "HD ad" in the app; lower qualities and MP3 stay free.
 The app also requests Google UMP consent before loading ads, so EEA/UK users
 get the required consent form.
 
-The app ships with Google's AdMob **test** IDs and the current tunnel URL. To
-use your own:
+The app's server URL (repository variable `SITE_URL`) and AdMob unit IDs
+(repository secrets) are baked in at build time:
 
-- Repository variable `SITE_URL` — your deployed server, e.g. the Render URL
+- Repository variable `SITE_URL` — your deployed server, e.g. the current
+  Cloudflare tunnel URL
 - Repository secret `ADMOB_APP_ID` — `ca-app-pub-…~…`
 - Repository secret `ADMOB_BANNER_ID` — banner unit, `ca-app-pub-…/…`
 - Repository secret `ADMOB_APP_OPEN_ID` — App Open unit
@@ -157,13 +158,11 @@ APK** workflow.
 
 ### Online updates
 
-- **Web UI / backend changes** (`frontend/`, `backend/`): push to `master` and
-  deploy. The app is a WebView shell, so every installed user gets the new UI on
-  the next launch — no APK needed. Frontend assets are served with
-  `Cache-Control: no-cache` and version query strings, so WebViews revalidate
-  instead of reusing stale JS/CSS. To deploy Render automatically on every push,
-  add the Render **Deploy Hook** URL as the `RENDER_DEPLOY_HOOK` GitHub secret
-  (the `Deploy Render` workflow calls it).
+- **Web UI / backend changes** (`frontend/`, `backend/`): edit the files here;
+  the local server serves them immediately. The app is a WebView shell, so
+  every installed user gets the new UI on the next launch — no APK needed.
+  Frontend assets are served with `Cache-Control: no-cache` and version query
+  strings, so WebViews revalidate instead of reusing stale JS/CSS.
 - **Native shell changes** (`android/`): bump `versionCode` and `versionName`
   in `android/app/build.gradle.kts`, then push. Actions builds a
   **release-signed** APK and publishes `clippull-version.json` + the APK to the
@@ -186,22 +185,17 @@ Android's Download Manager with the real filename (no WebView probe request).
 
 ## Hosting
 
-See [DEPLOY.md](DEPLOY.md) for the live Cloudflare tunnel, a permanent free
-subdomain on Render, and custom-domain options. For online updates to reach
-every user reliably, point the app at a stable server URL (Render) via the
-`SITE_URL` repository variable — the quick tunnel hostname changes on restart.
+See [DEPLOY.md](DEPLOY.md) for the live setup: this machine's backend and a
+free Cloudflare quick tunnel, started with `./start.sh`. Because the tunnel
+hostname changes on restart, update the `SITE_URL` repository variable and
+rebuild the APK whenever the URL changes (or type the new URL via the gear icon
+in the app).
 
 YouTube blocks plain datacenter IPs ("Sign in to confirm you're not a bot").
-The `Dockerfile` therefore installs `usque`, registers a free Cloudflare WARP
-device at container start, exposes it as a local SOCKS5 proxy on
-`127.0.0.1:1080`, and sets `YTDLP_PROXY=socks5h://127.0.0.1:1080`. The backend
-routes yt-dlp through that proxy whenever the port is listening, so YouTube and
-other sites work from Render (and any datacenter host) without cookies. If WARP
-cannot register, downloads fall back to a direct connection. Deno is installed
-as yt-dlp's JavaScript runtime.
-
-The `Keep server awake` workflow pings `/api/health` every 5 minutes during
-05:00-01:00 WAT so Render's free instance does not sleep during the day.
+`./start.sh` therefore runs `usque` (free Cloudflare WARP) as a local SOCKS5
+proxy on `127.0.0.1:1080` and the backend uses it via
+`YTDLP_PROXY=socks5h://127.0.0.1:1080` whenever the port is listening. The
+`Dockerfile` bundles the same setup for any Docker host.
 
 ## Notes
 
