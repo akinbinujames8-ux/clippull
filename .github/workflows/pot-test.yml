@@ -1,0 +1,29 @@
+name: POT test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install yt-dlp + bgutil plugin
+        run: pip install -U yt-dlp bgutil-ytdlp-pot-provider
+      - name: Start POT provider
+        run: |
+          docker run -d --name bgutil -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:4416/ping && break; sleep 1; done
+      - name: Test YouTube
+        run: |
+          URL="https://www.youtube.com/shorts/OzJQh29DP2o"
+          echo "===== default ====="
+          yt-dlp --simulate --no-warnings --print "%(title)s" "$URL" 2>&1 | tail -5
+          for c in web tv ios mweb android_vr; do
+            echo "===== $c ====="
+            yt-dlp --simulate --no-warnings --extractor-args "youtube:player_client=$c" --print "%(title)s" "$URL" 2>&1 | tail -5
+          done
+          echo "===== verbose pot ====="
+          yt-dlp --simulate --verbose --print "%(title)s" "$URL" 2>&1 | grep -iE "pot|bgutil|Sign in|confirm|ERROR" | head -20
