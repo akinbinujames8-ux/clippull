@@ -141,9 +141,12 @@ Install on Android 8+ (64-bit `arm64-v8a`; allow installs from unknown sources).
 | Interstitial | After a download is saved | At most once per 60s |
 | Rewarded | Opt-in to unlock HD (1080p+) | User-triggered |
 
-HD options are labeled "(HD)"; selecting one shows a rewarded ad first. Lower
-qualities and MP3 stay free. The app requests Google UMP consent before loading
-ads, so EEA/UK users get the required consent form.
+After **Fetch**, every available resolution is listed with its size (for
+example `1080×1920 video · ~13.5 MB · HD ad`), plus **Best quality (video)** and
+**Audio only (MP3)**. HD choices (1080p+) are labeled "· HD ad" and show one
+rewarded ad before downloading. Lower qualities and MP3 stay free. The app
+requests Google UMP consent before loading ads, so EEA/UK users get the
+required consent form.
 
 AdMob IDs come from repository secrets at build time:
 
@@ -184,7 +187,7 @@ downloads through MediaStore into `Downloads/clippull`.
 
 See [DEPLOY.md](DEPLOY.md) for the website's live setup: this machine's backend
 and a free Cloudflare quick tunnel, started with `./start.sh`. The Android app
-(v1.8+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
+(v1.9+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
 depend on this server or tunnel at all. Browsers use the URL printed by
 `./start.sh`.
 

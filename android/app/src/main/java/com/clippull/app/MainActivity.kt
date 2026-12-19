@@ -25,14 +25,12 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import com.google.android.gms.ads.AdError
@@ -55,12 +53,11 @@ import com.google.android.ump.UserMessagingPlatform
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
-import com.yausername.youtubedl_android.mapper.VideoFormat
-import com.yausername.youtubedl_android.mapper.VideoInfo
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.UUID
 
 class MainActivity : Activity() {
@@ -92,22 +89,35 @@ class MainActivity : Activity() {
     private lateinit var thumbView: ImageView
     private lateinit var titleView: TextView
     private lateinit var metaView: TextView
-    private lateinit var qualitySpinner: Spinner
+    private lateinit var qualityList: LinearLayout
     private lateinit var hdNote: TextView
     private lateinit var downloadBtn: Button
     private lateinit var adView: AdView
 
     // ---- Engine / content state --------------------------------------------
 
-    private data class QualityOption(val label: String, val kind: String, val height: Int?)
+    private data class QualityOption(
+        val label: String,
+        val kind: String,
+        val height: Int?,
+        val isHd: Boolean,
+    )
+
+    private data class FetchedVideo(
+        val title: String,
+        val uploader: String,
+        val source: String,
+        val duration: Int,
+        val thumbnailUrl: String?,
+        val options: List<QualityOption>,
+    )
 
     private var engineReady = false
     private var fetching = false
     private var downloading = false
-    private var hdAvailable = false
-    private var currentInfo: VideoInfo? = null
     private var currentUrl = ""
-    private var qualities: List<QualityOption> = emptyList()
+    private var qualityOptions: List<QualityOption> = emptyList()
+    private var selectedQualityIndex = 0
 
     // ---- Ads state ----------------------------------------------------------
 
@@ -312,15 +322,24 @@ class MainActivity : Activity() {
         }
         resultCard.addView(metaView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4))
 
-        qualitySpinner = Spinner(this).apply {
-            backgroundTintList = ColorStateList.valueOf(accentColor)
+        resultCard.addView(
+            label("Video quality", 13f, mutedColor, bold = true).apply {
+                setPadding(0, 0, 0, 0)
+            },
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16),
+        )
+        qualityList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        resultCard.addView(qualitySpinner, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 14))
+        resultCard.addView(
+            qualityList,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8),
+        )
 
-        hdNote = label("HD formats unlock after a short rewarded ad.", 12f, mutedColor).apply {
+        hdNote = label("HD formats unlock after watching one short rewarded ad.", 12f, mutedColor).apply {
             visibility = View.GONE
         }
-        resultCard.addView(hdNote, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 6))
+        resultCard.addView(hdNote, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4))
 
         downloadBtn = styledButton("Download", primary = true).apply {
             isEnabled = false
@@ -450,7 +469,14 @@ class MainActivity : Activity() {
                 val request = YoutubeDLRequest(url)
                 request.addOption("--no-playlist")
                 request.addOption("--no-warnings")
-                YoutubeDL.getInstance().getInfo(request)
+                request.addOption("--dump-json")
+                val response = YoutubeDL.getInstance().execute(request, "info-${System.nanoTime()}") { _, _, _ -> }
+                val raw = response.out
+                    .lineSequence()
+                    .map { it.trim() }
+                    .lastOrNull { it.startsWith("{") }
+                    ?: response.out.trim()
+                parseVideoInfo(JSONObject(raw))
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -458,28 +484,182 @@ class MainActivity : Activity() {
                 fetchBtn.isEnabled = engineReady
                 fetchBtn.alpha = if (engineReady) 1f else 0.55f
                 setStatus(null)
-                outcome.onSuccess { info -> renderInfo(url, info) }
+                outcome.onSuccess { video -> renderInfo(url, video) }
                     .onFailure { showError(cleanError(it)) }
             }
         }.start()
     }
 
-    private fun renderInfo(url: String, info: VideoInfo) {
-        currentUrl = url
-        currentInfo = info
-        titleView.text = info.title ?: info.fulltitle ?: "Video"
-        formatDuration(info.duration)?.let { duration ->
-            // included below once meta parts are assembled
-        }
-        val parts = mutableListOf<String>()
-        info.uploader?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
-        val source = info.extractorKey ?: info.extractor
-        source?.takeIf { it.isNotBlank() }?.let { parts.add(it.lowercase().replaceFirstChar { c -> c.uppercase() }) }
-        formatDuration(info.duration)?.let { parts.add(it) }
-        metaView.text = parts.joinToString(" · ")
+    private fun parseVideoInfo(json: JSONObject): FetchedVideo {
+        val title = json.optString("title").ifBlank { json.optString("fulltitle") }.ifBlank { "Video" }
+        val uploader = json.optString("uploader").ifBlank { json.optString("channel") }.ifBlank { json.optString("creator") }
+        val source = json.optString("extractor_key").ifBlank { json.optString("extractor") }
+        val duration = json.optInt("duration", 0)
 
-        val thumbnailUrl = info.thumbnail ?: info.thumbnails?.lastOrNull()?.url
+        var thumbnailUrl = json.optString("thumbnail").takeIf { it.isNotBlank() }
+        if (thumbnailUrl == null) {
+            val thumbnails = json.optJSONArray("thumbnails")
+            if (thumbnails != null) {
+                for (index in thumbnails.length() - 1 downTo 0) {
+                    val candidate = thumbnails.optJSONObject(index)?.optString("url").orEmpty()
+                    if (candidate.isNotBlank()) {
+                        thumbnailUrl = candidate
+                        break
+                    }
+                }
+            }
+        }
+
+        val formats = json.optJSONArray("formats")
+        var bestAudioSize = 0L
+        var hasAudio = false
+        if (formats != null) {
+            for (index in 0 until formats.length()) {
+                val format = formats.optJSONObject(index) ?: continue
+                val acodec = format.optString("acodec", "none")
+                val vcodec = format.optString("vcodec", "none")
+                val audio = acodec.isNotBlank() && acodec != "none"
+                val video = vcodec.isNotBlank() && vcodec != "none"
+                if (audio) hasAudio = true
+                if (video) continue
+                if (audio) {
+                    val size = formatSize(format)
+                    if (size > bestAudioSize) bestAudioSize = size
+                }
+            }
+        }
+
+        val heights = mutableSetOf<Int>()
+        val widths = mutableMapOf<Int, Int>()
+        val sizes = mutableMapOf<Int, Long>()
+        if (formats != null) {
+            for (index in 0 until formats.length()) {
+                val format = formats.optJSONObject(index) ?: continue
+                val vcodec = format.optString("vcodec", "none")
+                if (vcodec.isBlank() || vcodec == "none") continue
+                val height = format.optInt("height", 0)
+                if (height <= 0 || height > 4320) continue
+                val width = format.optInt("width", 0)
+                heights.add(height)
+                if (width > 0) widths[height] = maxOf(widths[height] ?: 0, width)
+                val acodec = format.optString("acodec", "none")
+                var size = formatSize(format)
+                if (size <= 0) continue
+                if (acodec.isBlank() || acodec == "none") size += bestAudioSize
+                sizes[height] = maxOf(sizes[height] ?: 0L, size)
+            }
+        }
+        val topHeight = json.optInt("height", 0)
+        if (topHeight in 1..4320) {
+            heights.add(topHeight)
+            val topWidth = json.optInt("width", 0)
+            if (topWidth > 0) widths[topHeight] = maxOf(widths[topHeight] ?: 0, topWidth)
+        }
+        if (formats == null) {
+            val topAudio = json.optString("acodec", "none")
+            hasAudio = topAudio.isNotBlank() && topAudio != "none"
+        }
+
+        val hdAvailable = heights.any { it >= HD_MIN_HEIGHT }
+        val options = mutableListOf<QualityOption>()
+        options.add(
+            QualityOption(
+                label = "Best quality (video)" + if (hdAvailable) " · HD ad" else "",
+                kind = "best",
+                height = null,
+                isHd = hdAvailable,
+            ),
+        )
+        for (height in heights.sortedDescending()) {
+            val width = widths[height] ?: 0
+            val size = sizes[height] ?: 0L
+            val label = buildString {
+                append(if (width > 0) "${width}×${height} video" else "${height}p video")
+                if (size > 0) append(" · ~${formatBytes(size)}")
+                if (height >= HD_MIN_HEIGHT) append(" · HD ad")
+            }
+            options.add(QualityOption(label, "video", height, height >= HD_MIN_HEIGHT))
+        }
+        if (hasAudio || heights.isNotEmpty()) {
+            options.add(QualityOption("Audio only (MP3)", "audio", null, false))
+        }
+
+        return FetchedVideo(
+            title = title,
+            uploader = uploader,
+            source = source,
+            duration = duration,
+            thumbnailUrl = thumbnailUrl,
+            options = options,
+        )
+    }
+
+    private fun formatSize(format: JSONObject): Long {
+        val exact = format.optLong("filesize", 0L)
+        if (exact > 0) return exact
+        return format.optLong("filesize_approx", 0L).coerceAtLeast(0L)
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes <= 0) return ""
+        val kb = bytes / 1024.0
+        if (kb < 1024) return "${kb.toInt().coerceAtLeast(1)} KB"
+        val mb = kb / 1024.0
+        if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
+        return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
+    private fun renderQualityOptions() {
+        qualityList.removeAllViews()
+        qualityOptions.forEachIndexed { index, option ->
+            val selected = index == selectedQualityIndex
+            val row = TextView(this).apply {
+                text = (if (selected) "● " else "○ ") + option.label
+                textSize = 14f
+                setTextColor(if (selected) accentColor else textColor)
+                typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+                background = rounded(
+                    if (selected) 0x1FB6FF4D else panelAltColor,
+                    12,
+                    if (selected) accentColor else lineColor,
+                )
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (selectedQualityIndex != index) {
+                        selectedQualityIndex = index
+                        renderQualityOptions()
+                    }
+                }
+            }
+            qualityList.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) },
+            )
+        }
+    }
+
+    private fun renderInfo(url: String, video: FetchedVideo) {
+        currentUrl = url
+        qualityOptions = video.options
+        selectedQualityIndex = 0
+        hdNote.visibility = if (optionsHaveHd()) View.VISIBLE else View.GONE
+        titleView.setTextOrHide(video.title)
+        metaView.setTextOrHide(
+            listOf(
+                video.uploader,
+                video.source.takeIf { it.isNotBlank() }?.lowercase()?.replaceFirstChar { it.uppercase() }.orEmpty(),
+                formatDuration(video.duration).orEmpty(),
+            ).filter { it.isNotBlank() }.joinToString(" · "),
+        )
+
+        val thumbnailUrl = video.thumbnailUrl
         thumbView.setImageDrawable(null)
+        thumbView.visibility = if (thumbnailUrl.isNullOrBlank()) View.GONE else View.VISIBLE
         if (!thumbnailUrl.isNullOrBlank()) {
             Thread {
                 var bitmap: android.graphics.Bitmap? = null
@@ -509,39 +689,21 @@ class MainActivity : Activity() {
             }.start()
         }
 
-        val heights = info.formats.orEmpty()
-            .filter { format -> format.height > 0 && format.vcodec != "none" }
-            .map { it.height }
-            .distinct()
-            .sortedDescending()
-        val maxHeight = heights.maxOrNull() ?: info.height
-        hdAvailable = maxHeight >= HD_MIN_HEIGHT
-        hdNote.visibility = if (hdAvailable) View.VISIBLE else View.GONE
-
-        val options = mutableListOf(QualityOption("Best available", "best", null))
-        heights.filter { it <= HD_MIN_HEIGHT }.forEach { height ->
-            val suffix = if (height >= HD_MIN_HEIGHT) " (HD)" else ""
-            options.add(QualityOption("${height}p$suffix", "video", height))
-        }
-        options.add(QualityOption("Audio only — MP3", "audio", null))
-        qualities = options
-
-        val adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_item,
-            options.map { it.label },
-        ).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        qualitySpinner.adapter = adapter
-        qualitySpinner.setSelection(0)
+        renderQualityOptions()
         downloadBtn.text = "Download"
-        downloadBtn.isEnabled = true
+        downloadBtn.isEnabled = qualityOptions.isNotEmpty()
         hideProgress()
         resultCard.visibility = View.VISIBLE
         scrollView.post {
             scrollView.smoothScrollTo(0, resultCard.top)
         }
+    }
+
+    private fun optionsHaveHd(): Boolean = qualityOptions.any { it.isHd }
+
+    private fun TextView.setTextOrHide(value: String) {
+        text = value
+        visibility = if (value.isBlank()) View.GONE else View.VISIBLE
     }
 
     private fun formatDuration(seconds: Int): String? {
@@ -560,16 +722,12 @@ class MainActivity : Activity() {
 
     private fun handleDownloadClick() {
         if (downloading || !engineReady) return
-        val info = currentInfo ?: return
-        val option = qualities.getOrNull(qualitySpinner.selectedItemPosition) ?: return
+        val option = qualityOptions.getOrNull(selectedQualityIndex) ?: return
         hideError()
-        val wantsHd =
-            (option.kind == "video" && (option.height ?: 0) >= HD_MIN_HEIGHT) ||
-                (option.kind == "best" && hdAvailable && (info.height >= HD_MIN_HEIGHT || hdAvailable))
-        if (wantsHd) {
+        if (option.isHd) {
             downloadBtn.isEnabled = false
             downloadBtn.text = "HD ad…"
-            setStatus("HD unlocks after a short ad…")
+            setStatus("HD unlocks after one short ad…")
             requestRewardedAd { rewarded ->
                 if (isFinishing || isDestroyed) return@requestRewardedAd
                 if (!rewarded) {
@@ -614,13 +772,13 @@ class MainActivity : Activity() {
                     request.addOption("--audio-format", "mp3")
                     request.addOption("--audio-quality", "0")
                 } else {
-                    val height = (option.height ?: HD_MIN_HEIGHT).coerceAtLeast(144)
-                    request.addOption(
-                        "-f",
-                        "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/" +
-                            "bestvideo[height<=$height]+bestaudio/" +
-                            "best[height<=$height][ext=mp4]/best[height<=$height]/best",
-                    )
+                    val selector = option.height
+                        ?.let { height ->
+                            val capped = height.coerceAtLeast(144)
+                            "bestvideo[height<=$capped]+bestaudio/best[height<=$capped]/best"
+                        }
+                        ?: "bestvideo+bestaudio/best"
+                    request.addOption("-f", selector)
                     request.addOption("--merge-output-format", "mp4")
                 }
 
@@ -831,8 +989,9 @@ class MainActivity : Activity() {
 
     private fun hideResult() {
         resultCard.visibility = View.GONE
-        currentInfo = null
-        qualities = emptyList()
+        qualityOptions = emptyList()
+        selectedQualityIndex = 0
+        if (::qualityList.isInitialized) qualityList.removeAllViews()
         hideProgress()
         setStatus(null)
     }

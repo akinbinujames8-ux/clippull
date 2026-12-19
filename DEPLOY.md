@@ -34,7 +34,7 @@ cd /home/ubuntu/clippull
 After a machine reboot or tunnel restart, the `trycloudflare.com` hostname
 changes. Run `./start.sh` again; it prints the new URL and updates the
 `server-url.txt` asset on the `android-latest` GitHub release so browser
-bookmark helpers can find it. The Android app (v1.8+) is native and does not
+bookmark helpers can find it. The Android app (v1.9+) is native and does not
 use the tunnel or the server at all.
 
 A quick tunnel is free and needs no account, but the hostname is random and it
