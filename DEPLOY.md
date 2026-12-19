@@ -32,24 +32,27 @@ cd /home/ubuntu/clippull
    and a fresh URL is printed.
 
 After a machine reboot or tunnel restart, the `trycloudflare.com` hostname
-changes:
+changes. Run `./start.sh` again; it updates the `server-url.txt` asset on the
+`android-latest` GitHub release to the new URL. The Android app (v1.6+)
+discovers that URL on launch, so the app keeps working without a rebuild. It
+also auto-reloads Cloudflare error pages (`Error 1033`, 502/530) every few
+seconds and re-checks the published URL.
 
-1. Run `./start.sh` and copy the printed public URL.
-2. Update the app's server URL so current and future installs use it:
+If you want a fixed URL baked into the APK, or want browsers/bookmarks updated
+too, use the URL printed by `./start.sh`:
 
-   ```bash
-   gh variable set SITE_URL --body "https://<new-url>.trycloudflare.com"
-   ```
+```bash
+gh variable set SITE_URL --body "https://<new-url>.trycloudflare.com"
+```
 
-   Then rerun the **Android APK** workflow (Actions → Android APK → Run
-   workflow) after bumping `versionCode`/`versionName` in
-   `android/app/build.gradle.kts`; installed apps get the update prompt from
-   GitHub. For an immediate fix on one phone, use the gear icon in the app and
-   paste the new URL.
+Then rerun the **Android APK** workflow. On one phone you can also paste the
+URL via the gear icon in the app.
 
 A quick tunnel is free and needs no account, but the hostname is random and it
-dies with this machine or the cloudflared process. Keep `./start.sh` handy to
-bring it back.
+dies with this machine or the cloudflared process. `./start.sh` uses
+Cloudflare's HTTP/2 transport (TCP) instead of QUIC because QUIC was unreliable
+on this network. Android v1.6+ auto-discovers the current URL from GitHub;
+keep `./start.sh` handy to bring the stack back.
 
 ---
 

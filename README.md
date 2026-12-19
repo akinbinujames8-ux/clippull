@@ -187,9 +187,10 @@ Android's Download Manager with the real filename (no WebView probe request).
 
 See [DEPLOY.md](DEPLOY.md) for the live setup: this machine's backend and a
 free Cloudflare quick tunnel, started with `./start.sh`. Because the tunnel
-hostname changes on restart, update the `SITE_URL` repository variable and
-rebuild the APK whenever the URL changes (or type the new URL via the gear icon
-in the app).
+hostname changes on restart, `./start.sh` publishes the current URL to the
+`server-url.txt` asset on the `android-latest` GitHub release; the Android app
+(v1.6+) reads it on launch and auto-reloads through tunnel outages (including
+Cloudflare 1033/502 pages). Browsers can use the URL printed by `./start.sh`.
 
 YouTube blocks plain datacenter IPs ("Sign in to confirm you're not a bot").
 `./start.sh` therefore runs `usque` (free Cloudflare WARP) as a local SOCKS5

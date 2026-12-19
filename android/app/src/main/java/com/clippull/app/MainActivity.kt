@@ -61,7 +61,25 @@ class MainActivity : Activity() {
     private var pageFailed = false
 
     private val reloadRunnable = Runnable {
-        if (!isFinishing && !isDestroyed) webView.loadUrl(currentSiteUrl())
+        if (isFinishing || isDestroyed || !isForeground) return@Runnable
+        webView.loadUrl(currentSiteUrl())
+    }
+    private val recoverRunnable = Runnable {
+        if (isFinishing || isDestroyed || !isForeground) return@Runnable
+        Thread {
+            val discovered = fetchDiscoveredSiteUrl()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (discovered != null) {
+                    activeSiteUrl = discovered
+                    getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_LAST_URL, discovered)
+                        .apply()
+                }
+                webView.loadUrl(currentSiteUrl())
+            }
+        }.start()
     }
     private val updateRetryRunnable = Runnable { maybeShowUpdateDialog() }
 
@@ -87,6 +105,8 @@ class MainActivity : Activity() {
     private var lastAppOpenShownAt = 0L
     private var lastInterstitialShownAt = 0L
 
+    private var errorPageShowing = false
+    private var activeSiteUrl = ""
     private var pendingUpdate: UpdateInfo? = null
     private var updateDialogShowing = false
     private var lastUpdatePromptAt = 0L
@@ -101,6 +121,7 @@ class MainActivity : Activity() {
         lastAppOpenShownAt = prefs.getLong(KEY_APP_OPEN_SHOWN_AT, 0L)
         lastUpdatePromptAt = prefs.getLong(KEY_UPDATE_PROMPT_AT, 0L)
         lastUpdatePromptCode = prefs.getInt(KEY_UPDATE_PROMPT_CODE, 0)
+        activeSiteUrl = BuildConfig.SITE_URL
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -120,7 +141,7 @@ class MainActivity : Activity() {
                 loadWithOverviewMode = true
                 useWideViewPort = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                userAgentString = "$userAgentString ClippullApp/1.4"
+                userAgentString = "$userAgentString ClippullApp/${BuildConfig.VERSION_NAME}"
             }
             addJavascriptInterface(AdBridge(), "Clippull")
             webViewClient = ClippullClient()
@@ -128,7 +149,6 @@ class MainActivity : Activity() {
             setDownloadListener(DownloadListener { url, _, contentDisposition, mimeType, _ ->
                 enqueueDownload(url, contentDisposition, mimeType)
             })
-            loadUrl(currentSiteUrl())
         }
 
         adView = AdView(this).apply {
@@ -187,10 +207,58 @@ class MainActivity : Activity() {
         )
         setContentView(container)
 
+        resolveInitialSite()
         gatherConsent()
         handler.postDelayed({
             if (!isFinishing && !isDestroyed) checkForUpdates()
         }, UPDATE_CHECK_START_DELAY_MS)
+    }
+
+    private fun resolveInitialSite() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val override = prefs.getString(KEY_URL, null)?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        val lastKnown = prefs.getString(KEY_LAST_URL, null)?.trim()?.trimEnd('/')
+            ?.takeIf { it.startsWith("https://") }
+        if (lastKnown != null) activeSiteUrl = lastKnown
+        Thread {
+            val discovered = fetchDiscoveredSiteUrl()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when {
+                    discovered != null -> {
+                        activeSiteUrl = discovered
+                        prefs.edit().putString(KEY_LAST_URL, discovered).apply()
+                    }
+                    override != null -> activeSiteUrl = override
+                }
+                webView.loadUrl(currentSiteUrl())
+            }
+        }.start()
+    }
+
+    private fun fetchDiscoveredSiteUrl(): String? {
+        return try {
+            val conn = (URL(SERVER_URL_DISCOVERY_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                instanceFollowRedirects = true
+                setRequestProperty("Cache-Control", "no-cache")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return null
+                val value = conn.inputStream.bufferedReader().use { it.readText() }
+                    .trim()
+                    .lineSequence()
+                    .firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (value.startsWith("https://") && value.length < 200) value.trimEnd('/') else null
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // ---- Online updates -----------------------------------------------------
@@ -617,11 +685,7 @@ class MainActivity : Activity() {
 
     // ---- WebView plumbing ---------------------------------------------------
 
-    private fun currentSiteUrl(): String =
-        getSharedPreferences(PREFS, MODE_PRIVATE)
-            .getString(KEY_URL, null)
-            ?.takeIf { it.isNotBlank() }
-            ?: BuildConfig.SITE_URL
+    private fun currentSiteUrl(): String = activeSiteUrl.ifBlank { BuildConfig.SITE_URL }
 
     private fun showServerDialog() {
         if (isFinishing) return
@@ -638,12 +702,17 @@ class MainActivity : Activity() {
             .setPositiveButton("Save") { _, _ ->
                 val value = input.text.toString().trim().trimEnd('/')
                 if (value.startsWith("https://") || value.startsWith("http://")) {
+                    activeSiteUrl = value
                     getSharedPreferences(PREFS, MODE_PRIVATE)
                         .edit()
                         .putString(KEY_URL, value)
+                        .putString(KEY_LAST_URL, value)
                         .apply()
                     dialogShown = false
+                    errorPageShowing = false
+                    pageFailed = false
                     loadRetryCount = 0
+                    loadingView.text = "Loading clippull…"
                     loadingView.visibility = View.VISIBLE
                     webView.loadUrl(value)
                 } else {
@@ -697,6 +766,7 @@ class MainActivity : Activity() {
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
             pageFailed = false
+            errorPageShowing = false
         }
 
         override fun onReceivedError(
@@ -720,10 +790,27 @@ class MainActivity : Activity() {
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
-            if (pageFailed) return
-            dialogShown = false
-            loadRetryCount = 0
-            if (::loadingView.isInitialized) loadingView.visibility = View.GONE
+            if (pageFailed || view == null) return
+            view.evaluateJavascript(ERROR_PAGE_PROBE_JS) { result ->
+                if (pageFailed || isFinishing || isDestroyed) return@evaluateJavascript
+                if (result != null && result.contains("clippull-error-page")) {
+                    errorPageShowing = true
+                    if (::loadingView.isInitialized) {
+                        loadingView.text = "Reconnecting…"
+                        loadingView.visibility = View.VISIBLE
+                    }
+                    handler.removeCallbacks(recoverRunnable)
+                    handler.postDelayed(recoverRunnable, ERROR_PAGE_RETRY_MS)
+                    return@evaluateJavascript
+                }
+                errorPageShowing = false
+                dialogShown = false
+                loadRetryCount = 0
+                if (::loadingView.isInitialized) {
+                    loadingView.text = "Loading clippull…"
+                    loadingView.visibility = View.GONE
+                }
+            }
         }
     }
 
@@ -763,6 +850,11 @@ class MainActivity : Activity() {
         }
         firstResume = false
         wentBackgroundAt = 0L
+        if (::webView.isInitialized && (errorPageShowing || pageFailed)) {
+            handler.removeCallbacks(recoverRunnable)
+            handler.removeCallbacks(reloadRunnable)
+            handler.postDelayed(if (errorPageShowing) recoverRunnable else reloadRunnable, 400L)
+        }
         maybeShowAppOpen()
         if (returning) maybeCheckForUpdates()
         maybeShowUpdateDialog()
@@ -784,9 +876,18 @@ class MainActivity : Activity() {
     companion object {
         private const val PREFS = "settings"
         private const val KEY_URL = "site_url"
+        private const val KEY_LAST_URL = "last_site_url"
         private const val KEY_APP_OPEN_SHOWN_AT = "app_open_shown_at"
         private const val KEY_UPDATE_PROMPT_AT = "update_prompt_at"
         private const val KEY_UPDATE_PROMPT_CODE = "update_prompt_code"
+
+        private const val SERVER_URL_DISCOVERY_URL =
+            "https://github.com/akinbinujames8-ux/clippull/releases/latest/download/server-url.txt"
+        private const val ERROR_PAGE_RETRY_MS = 5000L
+        private const val ERROR_PAGE_PROBE_JS =
+            "(function(){var t=((document.title||'')+' '+((document.body&&document.body.innerText)||'')).slice(0,800);" +
+                "return /Error 1033|Cloudflare Tunnel error|Error 502|Bad gateway|502 Bad Gateway|Error 530|temporarily unavailable/i.test(t)" +
+                "?'clippull-error-page':'ok';})()"
 
         private const val UPDATE_MANIFEST_URL =
             "https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-version.json"

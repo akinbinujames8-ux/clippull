@@ -16,7 +16,7 @@ fun escaped(value: String): String = value.replace("\\", "\\\\").replace("\"", "
 val siteUrl = envOrProperty(
     "SITE_URL",
     "siteUrl",
-    "https://strange-franchise-mention-systems.trycloudflare.com",
+    "https://surprise-alarm-piece-manufactured.trycloudflare.com",
 )
 val admobAppId = envOrProperty(
     "ADMOB_APP_ID",
@@ -58,8 +58,8 @@ android {
         applicationId = "com.clippull.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
 
         manifestPlaceholders["admobAppId"] = admobAppId
         buildConfigField("String", "SITE_URL", "\"${escaped(siteUrl)}\"")

@@ -98,7 +98,7 @@ else
   pkill -f "[c]loudflared tunnel --url" 2>/dev/null || true
   sleep 1
   : > .tunnel.log
-  nohup "$BIN" tunnel --url "http://127.0.0.1:${PORT}" --no-autoupdate > .tunnel.log 2>&1 &
+  nohup "$BIN" tunnel --url "http://127.0.0.1:${PORT}" --protocol http2 --no-autoupdate > .tunnel.log 2>&1 &
   url=""
   for _ in $(seq 1 45); do
     url="$(tunnel_url)"
@@ -106,12 +106,34 @@ else
     sleep 1
   done
   if [ -n "$url" ]; then
-    for _ in $(seq 1 20); do
+    for _ in $(seq 1 60); do
       curl -sf -m 5 "$url/api/health" >/dev/null 2>&1 && break
-      sleep 1
+      sleep 2
     done
   fi
   echo "tunnel: ${url:-failed — see .tunnel.log}"
 fi
 
+publish_tunnel_url() {
+  local value="$1"
+  [ -n "$value" ] || return 0
+  if [ -f server-url.txt ] && [ "$(cat server-url.txt 2>/dev/null)" = "$value" ]; then
+    return 0
+  fi
+  local gh="${GH_BIN:-$HOME/.local/bin/gh}"
+  if [ ! -x "$gh" ]; then
+    echo "discover: gh not found; app will keep its last known URL"
+    return 0
+  fi
+  printf '%s\n' "$value" > server-url.txt
+  if timeout 30 "$gh" release upload android-latest server-url.txt --clobber \
+      -R akinbinujames8-ux/clippull >/dev/null 2>&1; then
+    echo "discover: published $value to GitHub"
+  else
+    echo "discover: could not publish URL to GitHub (app keeps last known URL)"
+  fi
+}
+
+url="$(tunnel_url)"
+publish_tunnel_url "$url"
 echo "local:  http://127.0.0.1:${PORT}"
