@@ -1,0 +1,59 @@
+name: Low-memory test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t clippull-test .
+      - name: Run in 256MB / 0.25 CPU like free hosts
+        run: |
+          docker run -d --name clippull --memory=256m --memory-swap=256m --cpus=0.25 -p 8000:8000 clippull-test
+          ok=0
+          for i in $(seq 1 45); do
+            sleep 2
+            body=$(curl -s -m 5 http://127.0.0.1:8000/api/health || true)
+            echo "health $i: $body"
+            echo "$body" | grep -q '"proxy":true' && { ok=1; break; }
+          done
+          docker stats --no-stream clippull || true
+          docker logs clippull 2>&1 | tail -20
+          [ "$ok" = "1" ] || { echo 'not ready'; docker inspect clippull --format '{{.State.Status}} OOM={{.State.OOMKilled}} exit={{.State.ExitCode}}'; exit 1; }
+      - name: YouTube E2E
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request
+          base = 'http://127.0.0.1:8000'
+          url = 'https://www.youtube.com/shorts/OzJQh29DP2o'
+          def post(path, data):
+              req = urllib.request.Request(base + path, data=json.dumps(data).encode(), headers={'Content-Type': 'application/json'})
+              with urllib.request.urlopen(req, timeout=240) as r:
+                  return json.load(r)
+          t0 = time.time()
+          info = post('/api/info', {'url': url})
+          print('info:', info.get('title'), '| heights:', info.get('heights')[:6])
+          job = post('/api/jobs', {'url': url, 'kind': 'video', 'height': 360})
+          jid = job['id']
+          for _ in range(300):
+              with urllib.request.urlopen(f'{base}/api/jobs/{jid}', timeout=30) as r:
+                  st = json.load(r)
+              if st['status'] in ('ready', 'error'):
+                  break
+              time.sleep(1)
+          print('job:', st['status'], st.get('filename'), st.get('error'))
+          if st['status'] != 'ready':
+              raise SystemExit(1)
+          with urllib.request.urlopen(f'{base}/api/jobs/{jid}/file', timeout=180) as r:
+              body = r.read()
+              print('file:', r.status, len(body), 'bytes')
+          print(f'total {time.time()-t0:.1f}s')
+          PY
+          echo '--- stats after job ---'
+          docker stats --no-stream clippull || true
+      - name: State
+        if: always()
+        run: docker inspect clippull --format '{{.State.Status}} OOM={{.State.OOMKilled}} exit={{.State.ExitCode}}' || true; docker logs clippull 2>&1 | tail -30
