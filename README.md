@@ -153,8 +153,29 @@ use your own:
 
 Any secret left unset falls back to Google's test unit. Create all four units
 under the same AdMob app (package `com.clippull.app`), then re-run the **Android
-APK** workflow. The APK is debug-signed; Play Store distribution needs a
-release keystore.
+APK** workflow.
+
+### Online updates
+
+- **Web UI / backend changes** (`frontend/`, `backend/`): push to `master` and
+  deploy (Render auto-deploys on push). The app is a WebView shell, so every
+  installed user gets the new UI on the next launch — no APK needed. Frontend
+  assets are served with `Cache-Control: no-cache` and version query strings, so
+  WebViews revalidate instead of reusing stale JS/CSS.
+- **Native shell changes** (`android/`): bump `versionCode` and `versionName`
+  in `android/app/build.gradle.kts`, then push. Actions builds a
+  **release-signed** APK and publishes `clippull-version.json` + the APK to the
+  `android-latest` release. On launch (and every 6h), the app reads
+  `https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-version.json`;
+  if `versionCode` is newer it shows an **Update available** dialog (at most
+  once per 24h per version). **Update** opens the APK download in the browser,
+  and the install replaces the existing app because the signing key is stable.
+
+The workflow signs with GitHub secrets `KEYSTORE_BASE64`,
+`KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Keep a backup of the
+keystore: if it is lost, future APKs can't install over existing installs.
+Builds from v1.2 onward are release-signed; uninstall any earlier debug-signed
+APK once before installing v1.2.
 
 The gear in the top-right corner of the app lets you change the server URL at
 runtime without rebuilding. The paste button uses the native Android clipboard
@@ -164,7 +185,9 @@ Android's Download Manager with the real filename (no WebView probe request).
 ## Hosting
 
 See [DEPLOY.md](DEPLOY.md) for the live Cloudflare tunnel, a permanent free
-subdomain on Render, and custom-domain options.
+subdomain on Render, and custom-domain options. For online updates to reach
+every user reliably, point the app at a stable server URL (Render) via the
+`SITE_URL` repository variable — the quick tunnel hostname changes on restart.
 
 ## Notes
 

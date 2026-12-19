@@ -35,8 +35,19 @@ address and can build this repo's `Dockerfile` as-is. `render.yaml` is included.
    ```
 
 2. Create a free account at <https://render.com>.
-3. **New → Blueprint**, pick the repo. Render reads `render.yaml` and deploys.
-4. You get `https://clippull.onrender.com` (rename the service to change it).
+3. **New → Blueprint**, pick the repo (or open
+   <https://render.com/deploy?repo=https://github.com/akinbinujames8-ux/clippull>).
+   Render reads `render.yaml` and deploys.
+4. You get a stable URL like `https://clippull.onrender.com` (rename the service
+   to change it).
+5. Point the Android app at it and rebuild once: set the repository variable
+   `SITE_URL` to the Render URL, then run the **Android APK** workflow. Existing
+   installs receive that build through the in-app update prompt.
+
+Once Render is live, every push to `master` redeploys the backend and frontend
+(`autoDeploy: true`), so all app users get web-side changes on their next launch
+without installing a new APK. Native shell changes are delivered through the
+in-app update dialog described in the README.
 
 Free-tier caveats:
 

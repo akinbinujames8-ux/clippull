@@ -44,6 +44,12 @@ val admobRewardedId = envOrProperty(
     "ca-app-pub-3940256099942544/5224354917",
 )
 
+val keystorePath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
+val releaseKeystore = keystorePath.takeIf { it.isNotEmpty() }?.let { file(it) }?.takeIf { it.isFile }
+val keystorePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+val keyAliasName = System.getenv("KEY_ALIAS") ?: ""
+val keyPasswordValue = System.getenv("KEY_PASSWORD") ?: ""
+
 android {
     namespace = "com.clippull.app"
     compileSdk = 35
@@ -52,8 +58,8 @@ android {
         applicationId = "com.clippull.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
 
         manifestPlaceholders["admobAppId"] = admobAppId
         buildConfigField("String", "SITE_URL", "\"${escaped(siteUrl)}\"")
@@ -63,10 +69,24 @@ android {
         buildConfigField("String", "ADMOB_REWARDED_ID", "\"${escaped(admobRewardedId)}\"")
     }
 
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

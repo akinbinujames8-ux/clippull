@@ -5,6 +5,12 @@ cookies.txt
 *.log
 .DS_Store
 
+# Local signing material — never commit.
+.signing/
+*.p12
+*.jks
+*.keystore
+
 android/.gradle/
 android/build/
 android/app/build/

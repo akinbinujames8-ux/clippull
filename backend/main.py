@@ -205,6 +205,15 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def frontend_revalidate(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if not path.startswith("/api/") and path != "/ads.txt":
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 def validate_public_url(value: str) -> str:
     value = value.strip()
     if not value:

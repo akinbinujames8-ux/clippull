@@ -46,6 +46,8 @@ import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : Activity() {
 
@@ -75,12 +77,20 @@ class MainActivity : Activity() {
     private var lastAppOpenShownAt = 0L
     private var lastInterstitialShownAt = 0L
 
+    private var pendingUpdate: UpdateInfo? = null
+    private var updateDialogShowing = false
+    private var lastUpdatePromptAt = 0L
+    private var lastUpdatePromptCode = 0
+    private var lastUpdateCheckAt = 0L
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        lastAppOpenShownAt = getSharedPreferences(PREFS, MODE_PRIVATE)
-            .getLong(KEY_APP_OPEN_SHOWN_AT, 0L)
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        lastAppOpenShownAt = prefs.getLong(KEY_APP_OPEN_SHOWN_AT, 0L)
+        lastUpdatePromptAt = prefs.getLong(KEY_UPDATE_PROMPT_AT, 0L)
+        lastUpdatePromptCode = prefs.getInt(KEY_UPDATE_PROMPT_CODE, 0)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -100,7 +110,7 @@ class MainActivity : Activity() {
                 loadWithOverviewMode = true
                 useWideViewPort = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                userAgentString = "$userAgentString ClippullApp/1.1"
+                userAgentString = "$userAgentString ClippullApp/1.2"
             }
             addJavascriptInterface(AdBridge(), "Clippull")
             webViewClient = ClippullClient()
@@ -152,6 +162,107 @@ class MainActivity : Activity() {
         setContentView(container)
 
         gatherConsent()
+        handler.postDelayed({
+            if (!isFinishing && !isDestroyed) checkForUpdates()
+        }, UPDATE_CHECK_START_DELAY_MS)
+    }
+
+    // ---- Online updates -----------------------------------------------------
+
+    private fun maybeCheckForUpdates() {
+        val now = System.currentTimeMillis()
+        if (lastUpdateCheckAt != 0L && now - lastUpdateCheckAt < UPDATE_CHECK_INTERVAL_MS) return
+        checkForUpdates()
+    }
+
+    private fun checkForUpdates() {
+        lastUpdateCheckAt = System.currentTimeMillis()
+        Thread {
+            var info: UpdateInfo? = null
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(UPDATE_MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Cache-Control", "no-cache")
+                }
+                if (connection.responseCode in 200..299) {
+                    val body = connection.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val code = json.optInt("versionCode", 0)
+                    if (code > BuildConfig.VERSION_CODE) {
+                        info = UpdateInfo(
+                            versionCode = code,
+                            versionName = json.optString("versionName", code.toString()),
+                            apkUrl = json.optString("apkUrl", UPDATE_APK_URL),
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                // Offline or manifest unavailable; the next check retries.
+            } finally {
+                connection?.disconnect()
+            }
+            val update = info ?: return@Thread
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    pendingUpdate = update
+                    maybeShowUpdateDialog()
+                }
+            }
+        }.start()
+    }
+
+    private fun maybeShowUpdateDialog() {
+        if (!isForeground || fullScreenShowing || updateDialogShowing) return
+        if (isFinishing || isDestroyed) return
+        val update = pendingUpdate ?: return
+        val now = System.currentTimeMillis()
+        if (update.versionCode == lastUpdatePromptCode &&
+            now - lastUpdatePromptAt < UPDATE_PROMPT_COOLDOWN_MS
+        ) {
+            return
+        }
+        pendingUpdate = null
+        updateDialogShowing = true
+        lastUpdatePromptAt = now
+        lastUpdatePromptCode = update.versionCode
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_UPDATE_PROMPT_AT, now)
+            .putInt(KEY_UPDATE_PROMPT_CODE, update.versionCode)
+            .apply()
+
+        AlertDialog.Builder(this)
+            .setTitle("Update available")
+            .setMessage(
+                "clippull ${update.versionName} is ready. " +
+                    "Update now to get the latest features and fixes.",
+            )
+            .setPositiveButton("Update") { _, _ ->
+                updateDialogShowing = false
+                openUpdateUrl(update.apkUrl)
+            }
+            .setNegativeButton("Later") { _, _ ->
+                updateDialogShowing = false
+            }
+            .setOnCancelListener {
+                updateDialogShowing = false
+            }
+            .show()
+    }
+
+    private fun openUpdateUrl(url: String) {
+        val parsed = Uri.parse(url)
+        val scheme = parsed.scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, parsed))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Could not open the update link", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ---- Consent (Google UMP) + SDK init ------------------------------------
@@ -593,7 +704,8 @@ class MainActivity : Activity() {
         isForeground = true
 
         val now = System.currentTimeMillis()
-        val cameBack = !firstResume &&
+        val returning = !firstResume
+        val cameBack = returning &&
             wentBackgroundAt > 0L &&
             now - wentBackgroundAt >= BACKGROUND_RESUME_MS
         if ((firstResume || cameBack) && now - lastAppOpenShownAt >= APP_OPEN_COOLDOWN_MS) {
@@ -602,6 +714,8 @@ class MainActivity : Activity() {
         firstResume = false
         wentBackgroundAt = 0L
         maybeShowAppOpen()
+        if (returning) maybeCheckForUpdates()
+        maybeShowUpdateDialog()
     }
 
     override fun onDestroy() {
@@ -611,10 +725,26 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private data class UpdateInfo(
+        val versionCode: Int,
+        val versionName: String,
+        val apkUrl: String,
+    )
+
     companion object {
         private const val PREFS = "settings"
         private const val KEY_URL = "site_url"
         private const val KEY_APP_OPEN_SHOWN_AT = "app_open_shown_at"
+        private const val KEY_UPDATE_PROMPT_AT = "update_prompt_at"
+        private const val KEY_UPDATE_PROMPT_CODE = "update_prompt_code"
+
+        private const val UPDATE_MANIFEST_URL =
+            "https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-version.json"
+        private const val UPDATE_APK_URL =
+            "https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-android.apk"
+        private const val UPDATE_CHECK_START_DELAY_MS = 3000L
+        private const val UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
+        private const val UPDATE_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000L
 
         private const val RETRY_MS = 30_000L
         private const val INTERSTITIAL_DELAY_MS = 900L
