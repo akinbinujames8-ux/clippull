@@ -43,7 +43,6 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          SITE_URL: ${{ vars.SITE_URL }}
           ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
           ADMOB_BANNER_ID: ${{ secrets.ADMOB_BANNER_ID }}
           ADMOB_APP_OPEN_ID: ${{ secrets.ADMOB_APP_OPEN_ID }}
@@ -81,10 +80,9 @@ jobs:
             gh release create android-latest --title "clippull Android (latest)" --notes "Signed release APK. Install on Android 8+."
           gh release upload android-latest clippull-android.apk clippull-version.json --clobber
           gh release edit android-latest --latest \
-            --notes "Signed release APK built from ${{ github.sha }}.
+            --notes "Signed native Android app built from ${{ github.sha }}.
 
-          Install on Android 8+ (allow installs from unknown sources).
+          On-device yt-dlp + FFmpeg (no server or tunnel required).
+          Install on Android 8+ (64-bit arm64-v8a; allow installs from unknown sources).
           Existing installs receive this as an in-app update; the release key
-          lets it install over the previous version without uninstalling.
-          If the app can't reach the server, tap the gear and enter your server URL,
-          or set the SITE_URL repository variable and rerun."
+          lets it install over the previous version without uninstalling."

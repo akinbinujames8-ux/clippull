@@ -116,61 +116,60 @@ export AD_GLOBAL_FILE=ads/global.html
 Banners render in sandboxed iframes; the global file is injected once for
 social bars/popunders. See [ads/README.md](ads/README.md).
 
-## Android app (AdMob)
+## Android app (native, AdMob)
 
-`android/` is a WebView wrapper with native AdMob ads. GitHub Actions builds
-it on every push that touches `android/` and attaches the APK to the
-`android-latest` release:
+`android/` is a fully native Kotlin app — no WebView, no server and no tunnel
+needed. It runs yt-dlp + FFmpeg on the phone, fetches video info and downloads
+straight to `Downloads/clippull` with the real filename. The on-device yt-dlp
+binary refreshes itself from yt-dlp's GitHub releases at most once a day.
+
+GitHub Actions builds it on every push that touches `android/` or the workflow
+and attaches the APK to the `android-latest` release:
 
 ```
 https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-android.apk
 ```
 
-Install on Android 8+ (allow installs from unknown sources).
+Install on Android 8+ (64-bit `arm64-v8a`; allow installs from unknown sources).
 
 ### Ad placements in the app
 
 | Format | Placement | Frequency |
 |---|---|---|
-| Adaptive banner | Anchored under the WebView | Always |
+| Adaptive banner | Fixed at the bottom, under the results | Always |
 | App Open | Cold start, and return after 15s+ away | At most once per 15 min |
-| Interstitial | After a download is handed to Download Manager | At most once per 60s |
-| Rewarded | Opt-in to unlock HD (1080p+) in the app | User-triggered |
+| Interstitial | After a download is saved | At most once per 60s |
+| Rewarded | Opt-in to unlock HD (1080p+) | User-triggered |
 
-HD options are labeled "HD ad" in the app; lower qualities and MP3 stay free.
-The app also requests Google UMP consent before loading ads, so EEA/UK users
-get the required consent form.
+HD options are labeled "(HD)"; selecting one shows a rewarded ad first. Lower
+qualities and MP3 stay free. The app requests Google UMP consent before loading
+ads, so EEA/UK users get the required consent form.
 
-The app's server URL (repository variable `SITE_URL`) and AdMob unit IDs
-(repository secrets) are baked in at build time:
+AdMob IDs come from repository secrets at build time:
 
-- Repository variable `SITE_URL` — your deployed server, e.g. the current
-  Cloudflare tunnel URL
 - Repository secret `ADMOB_APP_ID` — `ca-app-pub-…~…`
 - Repository secret `ADMOB_BANNER_ID` — banner unit, `ca-app-pub-…/…`
 - Repository secret `ADMOB_APP_OPEN_ID` — App Open unit
 - Repository secret `ADMOB_INTERSTITIAL_ID` — Interstitial unit
 - Repository secret `ADMOB_REWARDED_ID` — Rewarded unit
 
-Any secret left unset falls back to Google's test unit. Create all four units
-under the same AdMob app (package `com.clippull.app`), then re-run the **Android
-APK** workflow.
+Create all units under the same AdMob app (package `com.clippull.app`), then
+re-run the **Android APK** workflow. If a secret is missing the build falls
+back to Google's test unit.
 
 ### Online updates
 
-- **Web UI / backend changes** (`frontend/`, `backend/`): edit the files here;
-  the local server serves them immediately. The app is a WebView shell, so
-  every installed user gets the new UI on the next launch — no APK needed.
-  Frontend assets are served with `Cache-Control: no-cache` and version query
-  strings, so WebViews revalidate instead of reusing stale JS/CSS.
-- **Native shell changes** (`android/`): bump `versionCode` and `versionName`
-  in `android/app/build.gradle.kts`, then push. Actions builds a
+- **App changes** (`android/`): bump `versionCode` and `versionName` in
+  `android/app/build.gradle.kts`, then push. Actions builds a
   **release-signed** APK and publishes `clippull-version.json` + the APK to the
-  `android-latest` release. On launch (and every 6h), the app reads
+  `android-latest` release. On launch (and after resuming, at most every 6h),
+  the app reads
   `https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-version.json`;
   if `versionCode` is newer it shows an **Update available** dialog (at most
   once per 24h per version). **Update** opens the APK download in the browser,
   and the install replaces the existing app because the signing key is stable.
+- **Web app changes** (`frontend/`, `backend/`): served immediately by the local
+  server for browser visitors; the Android app does not load the website.
 
 The workflow signs with GitHub secrets `KEYSTORE_BASE64`,
 `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Keep a backup of the
@@ -178,19 +177,16 @@ keystore: if it is lost, future APKs can't install over existing installs.
 Builds from v1.2 onward are release-signed; uninstall any earlier debug-signed
 APK once before installing v1.2.
 
-The gear in the top-right corner of the app lets you change the server URL at
-runtime without rebuilding. The paste button uses the native Android clipboard
-through the app's JS bridge, and finished downloads are handed straight to
-Android's Download Manager with the real filename (no WebView probe request).
+The app uses the native Android clipboard for **Paste** and writes finished
+downloads through MediaStore into `Downloads/clippull`.
 
 ## Hosting
 
-See [DEPLOY.md](DEPLOY.md) for the live setup: this machine's backend and a
-free Cloudflare quick tunnel, started with `./start.sh`. Because the tunnel
-hostname changes on restart, `./start.sh` publishes the current URL to the
-`server-url.txt` asset on the `android-latest` GitHub release; the Android app
-(v1.6+) reads it on launch and auto-reloads through tunnel outages (including
-Cloudflare 1033/502 pages). Browsers can use the URL printed by `./start.sh`.
+See [DEPLOY.md](DEPLOY.md) for the website's live setup: this machine's backend
+and a free Cloudflare quick tunnel, started with `./start.sh`. The Android app
+(v1.7+) is native and downloads on-device with yt-dlp + FFmpeg, so it does not
+depend on this server or tunnel at all. Browsers use the URL printed by
+`./start.sh`.
 
 YouTube blocks plain datacenter IPs ("Sign in to confirm you're not a bot").
 `./start.sh` therefore runs `usque` (free Cloudflare WARP) as a local SOCKS5

@@ -13,11 +13,6 @@ fun envOrProperty(envName: String, propertyName: String, fallback: String): Stri
 
 fun escaped(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"")
 
-val siteUrl = envOrProperty(
-    "SITE_URL",
-    "siteUrl",
-    "https://surprise-alarm-piece-manufactured.trycloudflare.com",
-)
 val admobAppId = envOrProperty(
     "ADMOB_APP_ID",
     "admobAppId",
@@ -58,11 +53,15 @@ android {
         applicationId = "com.clippull.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
+
+        ndk {
+            // Native yt-dlp + ffmpeg payloads are ~50 MB per ABI.
+            abiFilters += listOf("arm64-v8a")
+        }
 
         manifestPlaceholders["admobAppId"] = admobAppId
-        buildConfigField("String", "SITE_URL", "\"${escaped(siteUrl)}\"")
         buildConfigField("String", "ADMOB_BANNER_ID", "\"${escaped(admobBannerId)}\"")
         buildConfigField("String", "ADMOB_APP_OPEN_ID", "\"${escaped(admobAppOpenId)}\"")
         buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${escaped(admobInterstitialId)}\"")
@@ -102,9 +101,17 @@ android {
     buildFeatures {
         buildConfig = true
     }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
     implementation("com.google.android.gms:play-services-ads:23.2.0")
     implementation("com.google.android.ump:user-messaging-platform:3.2.0")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
 }
