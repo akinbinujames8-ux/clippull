@@ -50,6 +50,7 @@ Open http://localhost:8000. On a phone or another machine on the LAN, use the ho
 | `RATE_LIMIT_JOBS` | `8` | Downloads allowed per IP inside the rate window. Set `0` to disable. |
 | `RATE_LIMIT_WINDOW` | `600` | Rate-limit window in seconds. |
 | `JOB_TTL` | `1800` | Seconds a finished job and its temp file are kept before cleanup. |
+| `DOWNLOAD_GRACE` | `300` | Extra seconds the file stays downloadable after the first request. Allows probe requests and retries. |
 | `ADSENSE_CLIENT` | empty | AdSense publisher ID (`ca-pub-…`). Empty keeps every ad slot hidden. |
 | `ADSENSE_SLOT_TOP` | empty | Ad unit slot ID for the banner under the platform chips. |
 | `ADSENSE_SLOT_BOTTOM` | empty | Ad unit slot ID for the banner above the footer. |
@@ -67,7 +68,7 @@ Cookies tip: export them from your browser with an extension like "Get cookies.t
 - `POST /api/download` — synchronous alternative: streams the finished file in one response
 - `GET /api/health` — server + ffmpeg + cookies status
 
-Downloads go to a per-request temp directory that is deleted as soon as the file is served (or after `JOB_TTL` if never fetched).
+Downloads go to a per-request temp directory that is deleted `DOWNLOAD_GRACE` seconds after the first file request (or after `JOB_TTL` if never fetched). The file can be requested more than once inside that grace window, so download managers that probe a URL first still work.
 
 ## Docker
 
@@ -156,7 +157,9 @@ APK** workflow. The APK is debug-signed; Play Store distribution needs a
 release keystore.
 
 The gear in the top-right corner of the app lets you change the server URL at
-runtime without rebuilding.
+runtime without rebuilding. The paste button uses the native Android clipboard
+through the app's JS bridge, and finished downloads are handed straight to
+Android's Download Manager with the real filename (no WebView probe request).
 
 ## Hosting
 

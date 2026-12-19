@@ -34,6 +34,7 @@ COOKIES_FILE = os.getenv("YTDLP_COOKIES_FILE", "").strip()
 MAX_URL_LENGTH = 2048
 
 JOB_TTL = float(os.getenv("JOB_TTL", "1800"))
+DOWNLOAD_GRACE = max(0.0, float(os.getenv("DOWNLOAD_GRACE", "300")))
 RATE_LIMIT_JOBS = int(os.getenv("RATE_LIMIT_JOBS", "8"))
 RATE_LIMIT_WINDOW = float(os.getenv("RATE_LIMIT_WINDOW", "600"))
 
@@ -161,6 +162,7 @@ class Job:
     done_bytes: int = 0
     created: float = field(default_factory=time.time)
     updated: float = field(default_factory=time.time)
+    cleanup_after: float | None = None
 
 
 _jobs: dict[str, Job] = {}
@@ -172,11 +174,15 @@ _rate_hits: dict[str, deque[float]] = defaultdict(deque)
 def _reap_jobs() -> None:
     while True:
         time.sleep(60)
-        cutoff = time.time() - JOB_TTL
+        now = time.time()
+        cutoff = now - JOB_TTL
         stale: list[Job] = []
         with _jobs_lock:
             for job_id, job in list(_jobs.items()):
-                if job.status in ("ready", "error") and job.updated < cutoff:
+                if job.status in ("ready", "error") and (
+                    job.updated < cutoff
+                    or (job.cleanup_after is not None and job.cleanup_after <= now)
+                ):
                     stale.append(_jobs.pop(job_id))
         for job in stale:
             if job.tmpdir:
@@ -539,13 +545,6 @@ def _rate_ok(ip: str) -> bool:
         return True
 
 
-def _cleanup_job(job_id: str) -> None:
-    with _jobs_lock:
-        job = _jobs.pop(job_id, None)
-    if job and job.tmpdir:
-        shutil.rmtree(job.tmpdir, ignore_errors=True)
-
-
 @app.get("/api/config")
 async def site_config() -> dict[str, Any]:
     return {"ads": _ad_config()}
@@ -651,14 +650,18 @@ async def job_events(job_id: str) -> StreamingResponse:
 
 
 @app.get("/api/jobs/{job_id}/file")
-async def job_file(job_id: str, background: BackgroundTasks) -> FileResponse:
+async def job_file(job_id: str) -> FileResponse:
     with _jobs_lock:
         job = _jobs.get(job_id)
-    if not job or job.status != "ready" or not job.path or not job.path.is_file():
-        raise HTTPException(status_code=404, detail="That file is not ready.")
-    media_type = MEDIA_TYPES.get(job.path.suffix.lower().lstrip("."), "application/octet-stream")
-    background.add_task(_cleanup_job, job_id)
-    return FileResponse(job.path, filename=job.filename, media_type=media_type)
+        if not job or job.status != "ready" or not job.path or not job.path.is_file():
+            raise HTTPException(status_code=404, detail="That file is not ready.")
+        deadline = time.time() + DOWNLOAD_GRACE
+        if job.cleanup_after is None or deadline < job.cleanup_after:
+            job.cleanup_after = deadline
+        path = job.path
+        filename = job.filename
+    media_type = MEDIA_TYPES.get(path.suffix.lower().lstrip("."), "application/octet-stream")
+    return FileResponse(path, filename=filename, media_type=media_type)
 
 
 @app.post("/api/download")

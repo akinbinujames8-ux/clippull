@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -44,6 +45,7 @@ import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
+import org.json.JSONObject
 
 class MainActivity : Activity() {
 
@@ -333,6 +335,65 @@ class MainActivity : Activity() {
         fun requestRewarded() {
             runOnUiThread { showRewarded() }
         }
+
+        @JavascriptInterface
+        fun downloadFile(url: String, filename: String) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!isSiteFileUrl(url)) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Could not start the download",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    return@runOnUiThread
+                }
+                enqueueDownload(url, null, null, filename)
+            }
+        }
+
+        @JavascriptInterface
+        fun pasteFromClipboard() {
+            runOnUiThread {
+                if (!::webView.isInitialized || isFinishing || isDestroyed) return@runOnUiThread
+                val text = readClipboardText()
+                webView.evaluateJavascript(
+                    "window.__clippullPaste && window.__clippullPaste(${JSONObject.quote(text)})",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun readClipboardText(): String {
+        return try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = clipboard.primaryClip ?: return ""
+            if (clip.itemCount == 0) return ""
+            clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
+        } catch (error: Exception) {
+            ""
+        }
+    }
+
+    private fun isSiteFileUrl(url: String): Boolean {
+        val uri = Uri.parse(url)
+        val site = Uri.parse(currentSiteUrl())
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return false
+        if (uri.host != site.host) return false
+        val path = uri.path ?: return false
+        return path.startsWith("/api/jobs/") && path.endsWith("/file")
+    }
+
+    private fun sanitizeFilename(raw: String?): String? {
+        val name = raw?.trim()?.trim('"') ?: return null
+        if (name.isEmpty()) return null
+        val cleaned = name
+            .replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
+            .trim('.', ' ')
+            .take(120)
+        return cleaned.takeIf { it.isNotBlank() }
     }
 
     private fun loadRewarded() {
@@ -448,9 +509,15 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun enqueueDownload(url: String, contentDisposition: String?, mimeType: String?) {
+    private fun enqueueDownload(
+        url: String,
+        contentDisposition: String?,
+        mimeType: String?,
+        preferredName: String? = null,
+    ) {
         try {
-            val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            val filename = sanitizeFilename(preferredName)
+                ?: URLUtil.guessFileName(url, contentDisposition, mimeType)
             val request = DownloadManager.Request(Uri.parse(url)).apply {
                 mimeType?.let { setMimeType(it) }
                 addRequestHeader("User-Agent", webView.settings.userAgentString)

@@ -17,8 +17,9 @@ const progressBar = document.getElementById("progress-bar");
 const progressText = document.getElementById("progress-text");
 const hdNote = document.getElementById("hd-note");
 
+const nativeBridge = window.Clippull || null;
 const nativeAds =
-  window.Clippull && typeof window.Clippull.requestRewarded === "function" ? window.Clippull : null;
+  nativeBridge && typeof nativeBridge.requestRewarded === "function" ? nativeBridge : null;
 const HD_MIN_HEIGHT = 1080;
 
 let currentUrl = null;
@@ -204,7 +205,28 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-if (navigator.clipboard?.readText) {
+if (nativeBridge && typeof nativeBridge.pasteFromClipboard === "function") {
+  pasteBtn.hidden = false;
+  pasteBtn.addEventListener("click", () => {
+    window.__clippullPaste = (text) => {
+      window.__clippullPaste = undefined;
+      const value = extractUrl(String(text || ""));
+      if (!value) {
+        showError("Your clipboard is empty or doesn't contain a link.");
+        return;
+      }
+      hideError();
+      input.value = value;
+      input.focus();
+    };
+    try {
+      nativeBridge.pasteFromClipboard();
+    } catch {
+      window.__clippullPaste = undefined;
+      showError("Clipboard access was blocked. Paste the link manually.");
+    }
+  });
+} else if (navigator.clipboard?.readText) {
   pasteBtn.hidden = false;
   pasteBtn.addEventListener("click", async () => {
     try {
@@ -292,7 +314,7 @@ function watchJob(id) {
       showProgress(100, "saved");
       finishDownload();
       setStatus(`saved ${job.filename || "file"}`, true);
-      triggerFile(id);
+      triggerFile(id, job.filename);
       return;
     }
 
@@ -341,9 +363,18 @@ function requestRewardedAd() {
   });
 }
 
-function triggerFile(id) {
+function triggerFile(id, filename) {
+  const href = new URL(`/api/jobs/${id}/file`, window.location.href).href;
+  if (nativeBridge && typeof nativeBridge.downloadFile === "function") {
+    try {
+      nativeBridge.downloadFile(href, filename || "");
+      return;
+    } catch {
+      /* fall back to the browser download link */
+    }
+  }
   const anchor = document.createElement("a");
-  anchor.href = `/api/jobs/${id}/file`;
+  anchor.href = href;
   anchor.rel = "noopener";
   document.body.append(anchor);
   anchor.click();
