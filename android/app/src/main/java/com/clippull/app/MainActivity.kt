@@ -183,6 +183,12 @@ class MainActivity : Activity() {
     private var fullScreenShowing = false
     private var rewardedEarned = false
     private var rewardedCallback: ((Boolean) -> Unit)? = null
+    private var rewardedPending: ((Boolean) -> Unit)? = null
+    private val rewardedTimeout = Runnable {
+        val pending = rewardedPending ?: return@Runnable
+        rewardedPending = null
+        pending(false)
+    }
     private var appOpenEligible = false
     private var isForeground = false
     private var firstResume = true
@@ -1677,14 +1683,14 @@ class MainActivity : Activity() {
             }
             downloadBtn.isEnabled = false
             downloadBtn.text = "HD ad…"
-            setStatus("HD unlocks after one short ad…")
+            setStatus("Loading HD ad…")
             requestRewardedAd { rewarded ->
                 if (isFinishing || isDestroyed) return@requestRewardedAd
                 if (!rewarded) {
                     downloadBtn.isEnabled = true
                     downloadBtn.text = "Download"
                     setStatus(null)
-                    showError("HD ad wasn't available yet or wasn't finished. Try again in a moment, or go Pro to unlock HD/4K.")
+                    showHdUnavailableDialog(option)
                 } else {
                     setStatus(null)
                     startDownload(option)
@@ -1693,6 +1699,22 @@ class MainActivity : Activity() {
         } else {
             startDownload(option)
         }
+    }
+
+    private fun showHdUnavailableDialog(option: QualityOption) {
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this)
+            .setTitle("HD ad unavailable")
+            .setMessage(
+                "No rewarded ad could be loaded right now. Ads may take a while to start serving. " +
+                    "You can retry, unlock HD for this one download, or go Pro to unlock HD/4K permanently.",
+            )
+            .setPositiveButton("Retry") { _, _ -> handleDownloadClick() }
+            .setNegativeButton("Unlock once") { _, _ -> startDownload(option) }
+            .setNeutralButton("Go Pro") { _, _ ->
+                openPro("HD/4K formats and batch downloads are unlocked with Pro.")
+            }
+            .show()
     }
 
     private fun startDownload(option: QualityOption) {
@@ -3053,6 +3075,12 @@ class MainActivity : Activity() {
                     loadingRewarded = false
                     if (isFinishing || isDestroyed || ProManager.isPro(this@MainActivity)) return
                     rewardedAd = ad
+                    val pending = rewardedPending
+                    if (pending != null) {
+                        rewardedPending = null
+                        handler.removeCallbacks(rewardedTimeout)
+                        requestRewardedAd(pending)
+                    }
                 }
 
                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
@@ -3077,8 +3105,11 @@ class MainActivity : Activity() {
         }
         val ad = rewardedAd
         if (ad == null) {
+            rewardedPending?.invoke(false)
+            rewardedPending = callback
             loadRewarded()
-            callback(false)
+            handler.removeCallbacks(rewardedTimeout)
+            handler.postDelayed(rewardedTimeout, REWARD_LOAD_TIMEOUT_MS)
             return
         }
         rewardedAd = null
@@ -3210,6 +3241,7 @@ class MainActivity : Activity() {
         private const val AD_INSTALLER_QUIET_MS = 20_000L
 
         private const val RETRY_MS = 30_000L
+        private const val REWARD_LOAD_TIMEOUT_MS = 12_000L
         private const val INTERSTITIAL_COOLDOWN_MS = 60_000L
         private const val BACKGROUND_RESUME_MS = 15_000L
         private const val APP_OPEN_COOLDOWN_MS = 15 * 60_000L
