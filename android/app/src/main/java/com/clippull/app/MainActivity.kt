@@ -204,6 +204,7 @@ class MainActivity : Activity() {
     private var updateCheckRunning = false
     private var allowMeteredUpdate = false
     private var lastUpdateCheckAt = 0L
+    private var manualUpdateCheck = false
     private var lastInstallPromptAt = 0L
     private var lastInstallPromptCode = 0
 
@@ -873,6 +874,13 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(0, dp(16), 0, dp(4))
                 setLineSpacing(dp(2).toFloat(), 1f)
+            },
+        )
+        content.addView(
+            label("Check for updates", 12f, Brand.MINT, bold = true).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, dp(6), 0, dp(2))
+                setOnClickListener { checkForUpdatesManually() }
             },
         )
 
@@ -2371,6 +2379,28 @@ class MainActivity : Activity() {
     private fun updateApkFile(update: UpdateInfo): File =
         File(File(filesDir, "updates"), "vidzora-${update.versionCode}.apk")
 
+    private fun checkForUpdatesManually() {
+        if (updateCheckRunning) {
+            Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val known = pendingUpdate
+        if (known != null) {
+            if (updateApkFile(known).isFile) {
+                handleUpdateViewClick()
+            } else {
+                if (isOnMeteredNetwork()) allowMeteredUpdate = true
+                showUpdateStatus("Downloading update ${known.versionName}…")
+                scheduleUpdateTick(0L)
+            }
+            return
+        }
+        manualUpdateCheck = true
+        lastUpdateCheckAt = 0L
+        showUpdateStatus("Checking for updates…")
+        checkForUpdates()
+    }
+
     private fun maybeCheckForUpdates() {
         val known = pendingUpdate
         if (known != null) {
@@ -2445,6 +2475,8 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 updateCheckRunning = false
+                val manual = manualUpdateCheck
+                manualUpdateCheck = false
                 if (!checked) {
                     // Retry sooner than the usual interval after a failed check.
                     lastUpdateCheckAt = System.currentTimeMillis() -
@@ -2457,6 +2489,17 @@ class MainActivity : Activity() {
                         onUpdateReady(update, verifiedExisting)
                     } else {
                         scheduleUpdateTick(UPDATE_DOWNLOAD_DELAY_MS)
+                    }
+                } else if (manual) {
+                    if (checked) {
+                        showUpdateStatus(null)
+                        Toast.makeText(
+                            this@MainActivity,
+                            "VIDZORA ${BuildConfig.VERSION_NAME} is up to date",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        showUpdateStatus("Couldn't check for updates — check your connection and try again")
                     }
                 }
             }
