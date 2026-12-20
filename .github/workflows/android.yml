@@ -84,6 +84,7 @@ jobs:
             gh release create android-latest --title "VIDZORA Android (latest)" --notes "Signed release APK. Install on Android 8+."
           gh release upload android-latest clippull-android.apk clippull-version.json --clobber
           gh release edit android-latest --latest \
+            --title "VIDZORA Android (latest)" \
             --notes "Signed native Android app built from ${{ github.sha }}.
 
           VIDZORA 2.0 — Your videos. Your world.
