@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "clippull"
+rootProject.name = "VIDZORA"
 include(":app")

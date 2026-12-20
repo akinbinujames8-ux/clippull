@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaScannerConnection
@@ -24,6 +25,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -37,6 +39,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.google.android.gms.ads.AdError
+import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
@@ -93,6 +96,7 @@ class MainActivity : Activity() {
     private lateinit var errorView: TextView
     private lateinit var updateView: TextView
     private lateinit var activeRow: LinearLayout
+    private lateinit var activeTitleView: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var progressText: TextView
     private lateinit var resultCard: LinearLayout
@@ -105,15 +109,18 @@ class MainActivity : Activity() {
     private lateinit var trimRow: TextView
     private lateinit var downloadBtn: Button
     private lateinit var proButton: Button
-    private lateinit var helpButton: Button
     private lateinit var saveLocationView: TextView
     private lateinit var statsFilesView: TextView
     private lateinit var statsBytesView: TextView
-    private lateinit var downloadsBtn: Button
-    private lateinit var galleryBtn: Button
-    private lateinit var settingsBtn: Button
+    private lateinit var freeSpaceView: TextView
+    private lateinit var storageBar: ProgressBar
+    private lateinit var recentContainer: LinearLayout
+    private lateinit var librarySubtitle: TextView
+    private lateinit var proUpsellCard: LinearLayout
+    private lateinit var proActiveCard: LinearLayout
     private lateinit var onboardingCard: LinearLayout
     private lateinit var adView: AdView
+    private var adViewDestroyed = false
 
     // ---- Engine / content state --------------------------------------------
 
@@ -202,7 +209,7 @@ class MainActivity : Activity() {
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        palette = AppTheme.palette(ThemeMode.from(this))
+        palette = AppTheme.palette(this)
         AppTheme.applyWindow(this, palette)
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -222,6 +229,7 @@ class MainActivity : Activity() {
         cleanupOldUpdateFiles()
         updateSaveLocationUi()
         refreshMainState()
+        renderProUi()
         applySharedIntent(intent)
         if (!prefs.getBoolean(PrefsKeys.ONBOARDING_SEEN, false)) {
             onboardingCard.visibility = View.VISIBLE
@@ -272,23 +280,6 @@ class MainActivity : Activity() {
     private fun lineParams(width: Int, height: Int, topMarginDp: Int = 0): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(width, height).apply { topMargin = dp(topMarginDp) }
 
-    private fun statColumn(value: String, caption: String, valueView: (TextView) -> Unit): LinearLayout {
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val valueLabel = label(value, 20f, textColor, bold = true)
-        column.addView(valueLabel)
-        column.addView(
-            label(caption, 11f, mutedColor).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, dp(2), 0, 0)
-            },
-        )
-        valueView(valueLabel)
-        return column
-    }
-
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -301,20 +292,28 @@ class MainActivity : Activity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(20), dp(20), dp(24))
+            setPadding(dp(20), dp(16), dp(20), dp(26))
         }
 
-        // Header row: brand + Go Pro + help
+        // ---- Brand header ---------------------------------------------------
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(
-            label("clippull", 30f, textColor, bold = true),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
+        header.addView(VidzoraLogoView(this, 40))
+        val brandColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(11), 0, dp(8), 0)
+            addView(uiLabel(Brand.NAME, 21f, textColor, bold = true).apply { letterSpacing = 0.14f })
+            addView(
+                uiLabel(Brand.TAGLINE, 10.5f, mutedColor).apply {
+                    setPadding(0, dp(2), 0, 0)
+                },
+            )
+        }
+        header.addView(brandColumn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         proButton = styledButton(if (lastProState) "PRO ✓" else "Go Pro", primary = lastProState, compact = true).apply {
-            setOnClickListener { showProDialog() }
+            setOnClickListener { openPro() }
         }
         header.addView(
             proButton,
@@ -322,140 +321,155 @@ class MainActivity : Activity() {
                 rightMargin = dp(8)
             },
         )
-        helpButton = styledButton("?", primary = false, compact = true).apply {
-            setOnClickListener { showOnboardingDialog() }
-        }
-        header.addView(helpButton)
+        header.addView(
+            iconButton(R.drawable.ic_nav_settings, palette, backgroundTint = panelColor, content = "Settings").apply {
+                background = roundedDrawable(panelColor, 14, lineColor)
+                setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
+            },
+        )
         content.addView(header)
 
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val greeting = when (hour) {
+            in 5..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            in 17..21 -> "Good evening"
+            else -> "Welcome back"
+        }
         content.addView(
-            label("grab the clip. skip the watermark.", 14f, mutedColor).apply {
-                setPadding(0, dp(2), 0, 0)
+            uiLabel(greeting, 24f, textColor, bold = true).apply {
+                setPadding(0, dp(20), 0, 0)
+            },
+        )
+        content.addView(
+            uiLabel("What would you like to save today?", 13f, mutedColor).apply {
+                setPadding(0, dp(4), 0, 0)
             },
         )
 
-        saveLocationView = label("", 12f, mutedColor).apply {
-            setPadding(0, dp(10), 0, 0)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { showSaveLocationDialog() }
-        }
-        content.addView(saveLocationView)
-
-        // Stats + quick actions card
-        val statsCard = LinearLayout(this).apply {
+        // ---- URL input (the main focus) --------------------------------------
+        val urlCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(panelColor, 16, lineColor)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = roundedDrawable(panelColor, 24, lineColor)
+            setPadding(dp(14), dp(15), dp(14), dp(14))
+            elevation = dp(2).toFloat()
         }
-        val statsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        statsRow.addView(
-            statColumn("0", "Files saved") { statsFilesView = it },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        urlCard.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(iconView(R.drawable.ic_link, 14, accentColor))
+                addView(
+                    uiLabel("PASTE A VIDEO LINK", 10.5f, accentColor, bold = true).apply {
+                        letterSpacing = 0.12f
+                        setPadding(dp(6), 0, 0, 0)
+                    },
+                )
+            },
         )
-        statsRow.addView(
-            statColumn("0 B", "Storage used") { statsBytesView = it },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        statsCard.addView(statsRow)
-        val quickRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, 0)
-        }
-        downloadsBtn = styledButton("Downloads", primary = false).apply {
-            textSize = 13f
-            minHeight = dp(38)
-            minimumHeight = dp(38)
-            setOnClickListener { openDownloads() }
-        }
-        galleryBtn = styledButton("Gallery", primary = false).apply {
-            textSize = 13f
-            minHeight = dp(38)
-            minimumHeight = dp(38)
-            setOnClickListener { startActivity(Intent(this@MainActivity, GalleryActivity::class.java)) }
-        }
-        settingsBtn = styledButton("Settings", primary = false).apply {
-            textSize = 13f
-            minHeight = dp(38)
-            minimumHeight = dp(38)
-            setOnClickListener { showSettingsDialog() }
-        }
-        quickRow.addView(downloadsBtn, weightedParams(1f, 8))
-        quickRow.addView(galleryBtn, weightedParams(1f, 8))
-        quickRow.addView(settingsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        statsCard.addView(quickRow)
-        content.addView(statsCard, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12))
-
-        // Link input
         urlInput = EditText(this).apply {
-            hint = "Paste a video link (YouTube, TikTok, Instagram…)"
-            textSize = 15f
+            hint = "YouTube, TikTok, Instagram link…"
+            textSize = 16f
             setTextColor(textColor)
             setHintTextColor(mutedColor)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             isSingleLine = true
             setSelectAllOnFocus(false)
-            background = rounded(panelColor, 14, lineColor)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = roundedDrawable(panelAltColor, 16, lineColor)
+            setPadding(dp(14), dp(15), dp(14), dp(15))
         }
-        content.addView(urlInput, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 14))
+        urlCard.addView(
+            urlInput,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12),
+        )
 
         val buttonRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        pasteBtn = styledButton("Paste", primary = false).apply {
+        pasteBtn = uiButton("Paste", palette, primary = false).apply {
+            textSize = 14.5f
+            minHeight = dp(50)
+            minimumHeight = dp(50)
             setOnClickListener { handlePaste() }
         }
-        fetchBtn = styledButton("Fetch", primary = true).apply {
+        fetchBtn = uiButton("Download", palette, primary = true).apply {
+            textSize = 15f
+            minHeight = dp(50)
+            minimumHeight = dp(50)
             setOnClickListener { handleFetch() }
             isEnabled = false
             alpha = 0.55f
         }
         buttonRow.addView(pasteBtn, weightedParams(1f, 10))
-        buttonRow.addView(
-            fetchBtn,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f),
+        buttonRow.addView(fetchBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f))
+        urlCard.addView(
+            buttonRow,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
         )
-        content.addView(buttonRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10))
 
-        batchBtn = styledButton("Batch download multiple links (Pro)", primary = false).apply {
+        batchBtn = uiButton("Batch multiple links · Pro", palette, primary = false).apply {
             textSize = 13f
-            minHeight = dp(38)
-            minimumHeight = dp(38)
+            minHeight = dp(42)
+            minimumHeight = dp(42)
             setOnClickListener { handleBatchClick() }
         }
-        content.addView(batchBtn, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
+        urlCard.addView(
+            batchBtn,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8),
+        )
 
-        statusView = label(ENGINE_STARTING, 15f, textColor).apply {
+        statusView = uiLabel(ENGINE_STARTING, 13f, mutedColor).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.VISIBLE
         }
-        content.addView(statusView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16))
+        urlCard.addView(
+            statusView,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
+        )
 
-        errorView = label("", 14f, dangerColor).apply {
+        errorView = uiLabel("", 13f, dangerColor).apply {
             visibility = View.GONE
+            background = roundedDrawable(if (palette.isLight) 0x14B3261E else 0x22FF7A7A, 12)
+            setPadding(dp(11), dp(9), dp(11), dp(9))
         }
-        content.addView(errorView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10))
+        urlCard.addView(
+            errorView,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
+        )
 
-        updateView = label("", 13f, accentColor, bold = true).apply {
+        updateView = uiLabel("", 13f, accentColor, bold = true).apply {
             visibility = View.GONE
+            background = roundedDrawable(palette.selectedBg, 12)
+            setPadding(dp(11), dp(9), dp(11), dp(9))
             setOnClickListener { handleUpdateViewClick() }
         }
-        content.addView(updateView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
+        urlCard.addView(
+            updateView,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
+        )
+        content.addView(urlCard, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16))
 
-        // Active download summary (tap to open Downloads)
+        // ---- Active download summary ----------------------------------------
         activeRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(panelColor, 14, lineColor)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = roundedDrawable(panelColor, 20, lineColor)
+            setPadding(dp(14), dp(13), dp(14), dp(13))
             visibility = View.GONE
             isClickable = true
             isFocusable = true
             setOnClickListener { openDownloads() }
         }
-        activeRow.addView(label("Download queue", 12f, mutedColor, bold = true))
+        val activeHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        activeTitleView = uiLabel("Download in progress", 14f, textColor, bold = true)
+        activeHeader.addView(activeTitleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        activeHeader.addView(
+            uiLabel("OPEN", 10.5f, accentColor, bold = true).apply { letterSpacing = 0.1f },
+        )
+        activeRow.addView(activeHeader)
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = false
             max = 100
@@ -463,38 +477,138 @@ class MainActivity : Activity() {
             progressTintList = ColorStateList.valueOf(accentColor)
             progressBackgroundTintList = ColorStateList.valueOf(palette.track)
         }
-        activeRow.addView(progressBar, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
-        progressText = label("", 13f, textColor)
-        activeRow.addView(progressText, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 6))
-        content.addView(activeRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12))
+        activeRow.addView(
+            progressBar,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
+        )
+        progressText = uiLabel("", 12.5f, mutedColor)
+        activeRow.addView(
+            progressText,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 7),
+        )
+        content.addView(
+            activeRow,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12),
+        )
 
-        // Onboarding tip card
-        onboardingCard = LinearLayout(this).apply {
+        // ---- Fetched video result -------------------------------------------
+        resultCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(palette.selectedBg, 14, accentColor)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundedDrawable(panelColor, 24, lineColor)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
             visibility = View.GONE
         }
-        onboardingCard.addView(label("New here? Copy a link in one tap", 14f, textColor, bold = true))
+        thumbView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = roundedDrawable(panelAltColor, 16)
+            clipToOutline = true
+        }
+        resultCard.addView(thumbView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(180)))
+        resultCard.addView(
+            uiLabel("READY TO DOWNLOAD", 10.5f, accentColor, bold = true).apply {
+                letterSpacing = 0.12f
+                setPadding(0, dp(14), 0, 0)
+            },
+        )
+        titleView = label("", 18f, textColor, bold = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(6), 0, 0)
+        }
+        resultCard.addView(titleView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0))
+        metaView = label("", 13f, mutedColor).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        resultCard.addView(metaView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4))
+
+        resultCard.addView(
+            label("VIDEO QUALITY · ESTIMATED SIZE", 10.5f, mutedColor, bold = true).apply { letterSpacing = 0.1f },
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16),
+        )
+        qualityList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        resultCard.addView(
+            qualityList,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 9),
+        )
+
+        hdNote = label("HD formats unlock after watching one short rewarded ad — or go Pro.", 12f, mutedColor).apply {
+            visibility = View.GONE
+        }
+        resultCard.addView(hdNote, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4))
+
+        subtitleRow = label("", 13f, textColor, bold = true).apply {
+            background = roundedDrawable(panelAltColor, 14, lineColor)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showSubtitleDialog() }
+        }
+        resultCard.addView(subtitleRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12))
+
+        trimRow = label("", 13f, textColor, bold = true).apply {
+            background = roundedDrawable(panelAltColor, 14, lineColor)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showTrimRangeDialog() }
+        }
+        resultCard.addView(trimRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
+
+        downloadBtn = uiButton("Download", palette, primary = true).apply {
+            textSize = 15f
+            minHeight = dp(50)
+            minimumHeight = dp(50)
+            isEnabled = false
+            setOnClickListener { handleDownloadClick() }
+        }
+        resultCard.addView(
+            downloadBtn,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12),
+        )
+        content.addView(
+            resultCard,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 14),
+        )
+
+        // ---- First-run tip card ----------------------------------------------
+        onboardingCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(palette.selectedBg, 20, accentColor)
+            setPadding(dp(15), dp(13), dp(15), dp(13))
+            visibility = View.GONE
+        }
+        onboardingCard.addView(label("New here? Copy a link in one tap", 14.5f, textColor, bold = true))
         onboardingCard.addView(
             label(
-                "YouTube · TikTok · X · Reddit · Pinterest:\nShare → Copy link\nInstagram · Facebook:\n⋮ or ⋯ → Copy link\nAny app: Share → clippull",
-                12f,
+                "YouTube · TikTok · X · Reddit · Pinterest:\nShare → Copy link\nInstagram · Facebook:\n⋮ or ⋯ → Copy link\nAny app: Share → VIDZORA",
+                12.5f,
                 mutedColor,
-            ).apply { setPadding(0, dp(6), 0, 0) },
+            ).apply {
+                setPadding(0, dp(7), 0, 0)
+                setLineSpacing(dp(2).toFloat(), 1f)
+            },
         )
         val onboardingButtons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(12), 0, 0)
         }
         onboardingButtons.addView(
-            styledButton("See all tips", primary = false, compact = true).apply {
+            uiButton("All link tips", palette, primary = false).apply {
+                textSize = 13f
+                minHeight = dp(38)
+                minimumHeight = dp(38)
                 setOnClickListener { showOnboardingDialog() }
             },
             weightedParams(1f, 8),
         )
         onboardingButtons.addView(
-            styledButton("Got it", primary = true, compact = true).apply {
+            uiButton("Got it", palette, primary = true).apply {
+                textSize = 13f
+                minHeight = dp(38)
+                minimumHeight = dp(38)
                 setOnClickListener {
                     onboardingCard.visibility = View.GONE
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
@@ -505,89 +619,254 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         onboardingCard.addView(onboardingButtons)
-        content.addView(onboardingCard, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12))
-
-        // Result card
-        resultCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(panelColor, 18, lineColor)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            visibility = View.GONE
-        }
-        thumbView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = rounded(panelAltColor, 12)
-            clipToOutline = true
-        }
-        resultCard.addView(thumbView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(180)))
-
-        titleView = label("", 18f, textColor, bold = true).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        resultCard.addView(titleView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12))
-
-        metaView = label("", 13f, mutedColor).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        resultCard.addView(metaView, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4))
-
-        resultCard.addView(
-            label("Video quality · estimated size", 13f, mutedColor, bold = true),
-            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16),
+        content.addView(
+            onboardingCard,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 14),
         )
-        qualityList = LinearLayout(this).apply {
+
+        // ---- Pro upgrade section ---------------------------------------------
+        content.addView(
+            sectionHeader("VIDZORA Pro", palette),
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 24),
+        )
+        proUpsellCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            background = brandGradient(24)
+            setPadding(dp(17), dp(17), dp(17), dp(17))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openPro() }
         }
-        resultCard.addView(
-            qualityList,
+        val proRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        proRow.addView(
+            iconView(R.drawable.ic_pro, 22, Color.WHITE).apply {
+                background = roundedDrawable(0x33FFFFFF, 14)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            },
+        )
+        proRow.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, 0, 0)
+                addView(uiLabel("Go further with Pro", 17f, Color.WHITE, bold = true))
+                addView(
+                    uiLabel("No ads · HD & 4K unlocked · Batch downloads", 12f, Brand.MINT).apply {
+                        setPadding(0, dp(3), 0, 0)
+                    },
+                )
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        proUpsellCard.addView(proRow)
+        proUpsellCard.addView(
+            uiButton("Explore VIDZORA Pro", palette, primary = false).apply {
+                textSize = 14f
+                minHeight = dp(44)
+                minimumHeight = dp(44)
+                setTextColor(Brand.FOREST)
+                background = roundedDrawable(Color.WHITE, 14)
+                setOnClickListener { openPro() }
+            },
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 14),
+        )
+        content.addView(
+            proUpsellCard,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
+        )
+
+        proActiveCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedDrawable(palette.selectedBg, 20, accentColor)
+            setPadding(dp(14), dp(13), dp(14), dp(13))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openPro() }
+        }
+        proActiveCard.addView(
+            iconView(R.drawable.ic_pro, 19, accentColor).apply {
+                background = roundedDrawable(panelColor, 12)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            },
+        )
+        proActiveCard.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(8), 0)
+                addView(uiLabel("VIDZORA Pro is active", 15f, textColor, bold = true))
+                addView(
+                    uiLabel("No ads · HD/4K unlocked · Batch downloads", 12f, mutedColor).apply {
+                        setPadding(0, dp(3), 0, 0)
+                    },
+                )
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        proActiveCard.addView(iconView(R.drawable.ic_chevron_right, 18, accentColor))
+        content.addView(
+            proActiveCard,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
+        )
+
+        // ---- Supported platforms ---------------------------------------------
+        content.addView(
+            sectionHeader("Supported platforms", palette, action = "Link tips", onAction = { showOnboardingDialog() }),
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 26),
+        )
+        content.addView(
+            uiLabel("Paste a link from any of these and VIDZORA downloads it on your device.", 12.5f, mutedColor).apply {
+                setPadding(dp(2), dp(4), 0, 0)
+            },
+        )
+        val platforms = FlowLayout(this, gapDp = 8).apply {
+            setPadding(0, dp(12), 0, 0)
+        }
+        listOf(
+            "YouTube", "TikTok", "Instagram", "Facebook", "X", "Reddit",
+            "Pinterest", "Vimeo", "Twitch", "Dailymotion", "SoundCloud",
+        ).forEach { name ->
+            platforms.addView(platformChip(name, palette) { showOnboardingDialog() })
+        }
+        platforms.addView(
+            chipView("+ many more", palette).apply {
+                isClickable = false
+                isFocusable = false
+                setTextColor(mutedColor)
+            },
+        )
+        content.addView(
+            platforms,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0),
+        )
+
+        // ---- Library shortcut --------------------------------------------------
+        content.addView(
+            sectionHeader("Library", palette, action = "Open library", onAction = { openLibrary() }),
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 26),
+        )
+        val libraryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedDrawable(panelColor, 22, lineColor)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openLibrary() }
+        }
+        libraryCard.addView(
+            iconView(R.drawable.ic_library, 20, accentColor).apply {
+                background = roundedDrawable(palette.selectedBg, 14)
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+            },
+        )
+        libraryCard.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(8), 0)
+                addView(uiLabel("Your saved videos", 15f, textColor, bold = true))
+                librarySubtitle = uiLabel("0 items · 0 B saved", 12f, mutedColor).apply {
+                    setPadding(0, dp(3), 0, 0)
+                }
+                addView(librarySubtitle)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        libraryCard.addView(iconView(R.drawable.ic_chevron_right, 20, mutedColor))
+        content.addView(
+            libraryCard,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
+        )
+
+        // ---- Recent downloads --------------------------------------------------
+        content.addView(
+            sectionHeader("Recent downloads", palette, action = "See all", onAction = { openLibrary() }),
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 24),
+        )
+        recentContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(
+            recentContainer,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
+        )
+
+        // ---- Statistics & storage ---------------------------------------------
+        content.addView(
+            sectionHeader("Statistics & storage", palette, action = "Storage tools", onAction = { openStorage() }),
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 24),
+        )
+        val statsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(panelColor, 22, lineColor)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        val statsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        statsRow.addView(
+            statTile("0", "Files saved", palette).also { statsFilesView = it.getChildAt(0) as TextView },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
+        )
+        statsRow.addView(
+            statTile("0 B", "Saved size", palette).also { statsBytesView = it.getChildAt(0) as TextView },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
+        )
+        statsRow.addView(
+            statTile("—", "Free space", palette).also { freeSpaceView = it.getChildAt(0) as TextView },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        statsCard.addView(statsRow)
+        statsCard.addView(
+            uiLabel("DEVICE STORAGE", 10.5f, mutedColor, bold = true).apply {
+                letterSpacing = 0.1f
+                setPadding(dp(2), dp(15), 0, 0)
+            },
+        )
+        storageBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = ColorStateList.valueOf(accentColor)
+            progressBackgroundTintList = ColorStateList.valueOf(palette.track)
+        }
+        statsCard.addView(
+            storageBar,
             lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8),
         )
-
-        hdNote = label("HD formats unlock after watching one short rewarded ad.", 12f, mutedColor).apply {
-            visibility = View.GONE
-        }
-        resultCard.addView(hdNote, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 4))
-
-        subtitleRow = label("", 13f, textColor, bold = true).apply {
-            background = rounded(panelAltColor, 12, lineColor)
-            setPadding(dp(12), dp(11), dp(12), dp(11))
+        saveLocationView = label("", 12f, mutedColor).apply {
+            setPadding(dp(2), dp(10), 0, 0)
             isClickable = true
             isFocusable = true
-            setOnClickListener { showSubtitleDialog() }
+            setOnClickListener { showSaveLocationDialog() }
         }
-        resultCard.addView(subtitleRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10))
-
-        trimRow = label("", 13f, textColor, bold = true).apply {
-            background = rounded(panelAltColor, 12, lineColor)
-            setPadding(dp(12), dp(11), dp(12), dp(11))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { showTrimRangeDialog() }
-        }
-        resultCard.addView(trimRow, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8))
-
-        downloadBtn = styledButton("Download", primary = true).apply {
-            isEnabled = false
-            setOnClickListener { handleDownloadClick() }
-        }
-        resultCard.addView(
-            downloadBtn,
-            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12),
+        statsCard.addView(saveLocationView)
+        content.addView(
+            statsCard,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 10),
         )
 
-        content.addView(resultCard, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 16))
-
-        val supportBtn = styledButton("Report a broken link · Request a platform", primary = false).apply {
+        // ---- Support + footer ---------------------------------------------------
+        val supportBtn = uiButton("Report a broken link · Request a platform", palette, primary = false).apply {
             textSize = 13f
             setOnClickListener { showSupportDialog() }
         }
-        content.addView(supportBtn, lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 18))
         content.addView(
-            label("clippull v${BuildConfig.VERSION_NAME} · native Android app · on-device downloads", 11f, mutedColor).apply {
+            supportBtn,
+            lineParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 20),
+        )
+        content.addView(
+            label(
+                "VIDZORA ${BuildConfig.VERSION_NAME} · Built for Android · On-device downloads\nOnly download content you have the right to keep.",
+                11f,
+                mutedColor,
+            ).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, dp(12), 0, dp(4))
+                setPadding(0, dp(16), 0, dp(4))
+                setLineSpacing(dp(2).toFloat(), 1f)
             },
         )
 
@@ -606,6 +885,10 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
             )
         }
+        root.addView(
+            bottomNav(NavTab.HOME, palette),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
 
         setContentView(root)
     }
@@ -705,7 +988,7 @@ class MainActivity : Activity() {
             urlInput.setText(urls[0])
             urlInput.setSelection(urls[0].length)
             if (engineReady) handleFetch() else pendingAutoFetchUrl = urls[0]
-            showProUpsell("Batch downloads are part of clippull Pro. Unlock once to fetch and queue multiple links at the same time. The first shared link was filled in for you.")
+            showProUpsell("Batch downloads are part of VIDZORA Pro. Unlock once to fetch and queue multiple links at the same time. The first shared link was filled in for you.")
         }
     }
 
@@ -1449,7 +1732,7 @@ class MainActivity : Activity() {
             if (trimStartMs >= 0L && trimEndMs > trimStartMs) add("trim ${formatMs(trimStartMs)}–${formatMs(trimEndMs)}")
         }
         val suffix = if (extras.isEmpty()) "" else " with ${extras.joinToString(" + ")}"
-        setStatus("Added to downloads$suffix — track progress above or in Downloads.")
+        setStatus("Added to downloads$suffix — track progress in Downloads.")
         downloadBtn.text = "Download"
         Toast.makeText(this, "Download queued", Toast.LENGTH_SHORT).show()
         refreshMainState()
@@ -1483,7 +1766,7 @@ class MainActivity : Activity() {
 
     private fun handleBatchClick() {
         if (!ProManager.isPro(this)) {
-            showProUpsell("Batch downloads are part of clippull Pro. Unlock once to fetch and queue multiple links at the same time.")
+            showProUpsell("Batch downloads are part of VIDZORA Pro. Unlock once to fetch and queue multiple links at the same time.")
             return
         }
         if (!engineReady) {
@@ -1510,7 +1793,7 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         wrap.addView(
-            label("Each link is downloaded at the best available quality and trimmed/HD settings stay app-wide. Subtitles can be added per video after Fetch.", 12f, mutedColor),
+            label("Each link is downloaded at the best available quality and trimmed/HD settings stay app-wide. Subtitles can be added per video after fetching it on Home.", 12f, mutedColor),
         )
         wrap.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         AlertDialog.Builder(this)
@@ -1600,12 +1883,49 @@ class MainActivity : Activity() {
 
     // ---- Main screen state sync ---------------------------------------------
 
+    private fun renderProUi() {
+        val pro = ProManager.isPro(this)
+        lastProState = pro
+        if (::proButton.isInitialized) {
+            if (pro) {
+                proButton.text = "PRO ✓"
+                proButton.setTextColor(accentInk)
+                proButton.background = rounded(accentColor, 10)
+            } else {
+                proButton.text = "Go Pro"
+                proButton.setTextColor(accentColor)
+                proButton.background = rounded(palette.selectedBg, 10, accentColor)
+            }
+            proButton.setPadding(dp(10), 0, dp(10), 0)
+        }
+        if (::proUpsellCard.isInitialized) {
+            proUpsellCard.visibility = if (pro) View.GONE else View.VISIBLE
+        }
+        if (::proActiveCard.isInitialized) {
+            proActiveCard.visibility = if (pro) View.VISIBLE else View.GONE
+        }
+    }
+
     private fun refreshMainState() {
         if (!::statsFilesView.isInitialized) return
         val tasks = DownloadManager.snapshot()
         val stats = DownloadManager.stats(this)
+        val completed = tasks.filter { it.status == DownloadStatus.COMPLETED }
+        val completedBytes = completed.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+
         statsFilesView.text = stats.files.toString()
         statsBytesView.text = MediaPublisher.formatBytes(stats.bytes)
+        val storage = StorageTools.deviceStorage(this)
+        freeSpaceView.text = MediaPublisher.formatBytes(storage.freeBytes)
+        storageBar.progress = if (storage.totalBytes > 0L) {
+            ((storage.usedBytes * 100L) / storage.totalBytes).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+        librarySubtitle.text = "${completed.size} item${if (completed.size == 1) "" else "s"} · " +
+            "${MediaPublisher.formatBytes(completedBytes)} saved"
+        renderRecent(completed)
+
         val active = tasks.filter { it.status != DownloadStatus.COMPLETED }
             .sortedByDescending { it.createdAt }
         val pendingActive = active.count {
@@ -1614,12 +1934,16 @@ class MainActivity : Activity() {
                 it.status == DownloadStatus.MERGING ||
                 it.status == DownloadStatus.PAUSED
         }
-        downloadsBtn.text = if (active.isEmpty()) "Downloads" else "Downloads (${active.size})"
         if (active.isEmpty()) {
             activeRow.visibility = View.GONE
         } else {
             activeRow.visibility = View.VISIBLE
             val task = active.first()
+            activeTitleView.text = when {
+                pendingActive > 0 && active.size > 1 -> "Downloading · +${active.size - 1} more"
+                pendingActive > 0 -> "Downloading"
+                else -> "Download needs attention"
+            }
             progressBar.progress = task.progress.coerceIn(0, 100)
             progressBar.isIndeterminate = task.status == DownloadStatus.MERGING && task.progress >= 99
             val line = when (task.status) {
@@ -1634,8 +1958,7 @@ class MainActivity : Activity() {
                 DownloadStatus.FAILED -> "Failed — tap to view"
                 DownloadStatus.COMPLETED -> task.message
             }
-            val extra = if (active.size > 1) "  (+${active.size - 1} more)" else ""
-            progressText.text = "${task.title.take(34).ifBlank { "Download" }} · $line$extra  ·  tap to open"
+            progressText.text = "${task.title.take(38).ifBlank { "Video" }} · $line  ·  tap to open"
             if (pendingActive == 0 && active.any { it.status == DownloadStatus.FAILED }) {
                 progressBar.progressTintList = ColorStateList.valueOf(dangerColor)
             } else {
@@ -1653,63 +1976,116 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderRecent(completed: List<DownloadTask>) {
+        if (!::recentContainer.isInitialized) return
+        recentContainer.removeAllViews()
+        val recent = completed.sortedByDescending { it.completedAt }.take(3)
+        if (recent.isEmpty()) {
+            recentContainer.addView(
+                uiLabel(
+                    "Nothing saved yet. Your finished downloads will show up here for quick playback.",
+                    12.5f,
+                    mutedColor,
+                ).apply {
+                    background = roundedDrawable(panelAltColor, 16, lineColor)
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                    setLineSpacing(dp(2).toFloat(), 1f)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            return
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(panelColor, 22, lineColor)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        recent.forEachIndexed { index, task ->
+            if (index > 0) {
+                card.addView(
+                    View(this).apply { setBackgroundColor(lineColor) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                        setMargins(dp(8), 0, dp(8), 0)
+                    },
+                )
+            }
+            val playable = task.outputMime.lowercase(Locale.US).let {
+                it.startsWith("video/") || it.startsWith("audio/") || it.isEmpty()
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (playable) {
+                        startActivity(
+                            Intent(this@MainActivity, PlayerActivity::class.java)
+                                .putExtra(PlayerActivity.EXTRA_TASK_ID, task.id),
+                        )
+                    } else {
+                        openLibrary()
+                    }
+                }
+            }
+            row.addView(
+                iconView(R.drawable.ic_play_circle, 18, accentColor).apply {
+                    background = roundedDrawable(palette.selectedBg, 12)
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+                },
+            )
+            val column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11), 0, dp(8), 0)
+                addView(
+                    uiLabel(task.title.ifBlank { task.outputName.ifBlank { "Video" } }, 14f, textColor, bold = true).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                )
+                val detail = buildString {
+                    if (task.sizeBytes > 0) append(MediaPublisher.formatBytes(task.sizeBytes))
+                    val whenText = formatShortDate(task.completedAt)
+                    if (whenText.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(whenText)
+                    }
+                    if (task.optionLabel.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(task.optionLabel.take(30))
+                    }
+                }
+                addView(
+                    uiLabel(detail, 11.5f, mutedColor).apply {
+                        setPadding(0, dp(3), 0, 0)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                )
+            }
+            row.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(iconView(R.drawable.ic_chevron_right, 18, mutedColor))
+            card.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        recentContainer.addView(
+            card,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+    }
+
     private fun openDownloads() {
         startActivity(Intent(this, DownloadsActivity::class.java))
     }
 
     // ---- Settings / theme / save location -----------------------------------
 
-    private fun showSettingsDialog() {
-        val pro = ProManager.isPro(this)
-        val items = arrayOf(
-            "Theme: ${ThemeMode.from(this).label}",
-            "Save folder: ${MediaPublisher.saveLocationLabel(this)}",
-            "Link tips & supported platforms",
-            if (pro) "clippull Pro: active ✓" else "clippull Pro: remove ads, unlock HD/4K + batch",
-            "Support & feedback",
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Settings")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showThemeDialog()
-                    1 -> showSaveLocationDialog()
-                    2 -> showOnboardingDialog()
-                    3 -> showProDialog()
-                    4 -> showSupportDialog()
-                }
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun showThemeDialog() {
-        val modes = ThemeMode.entries
-        val labels = modes.map { mode ->
-            when (mode) {
-                ThemeMode.DARK -> "Dark"
-                ThemeMode.LIGHT -> "Light"
-                ThemeMode.AMOLED -> "AMOLED black (pure #000000)"
-            }
-        }.toTypedArray()
-        val current = ThemeMode.from(this)
-        AlertDialog.Builder(this)
-            .setTitle("Theme")
-            .setSingleChoiceItems(labels, modes.indexOf(current)) { dialog, which ->
-                val chosen = modes[which]
-                appPrefs().edit().putString(PrefsKeys.THEME, chosen.key).apply()
-                dialog.dismiss()
-                if (chosen != current) recreate()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     private fun updateSaveLocationUi() {
         if (!::saveLocationView.isInitialized) return
         val labelText = MediaPublisher.saveLocationLabel(this)
         val custom = MediaPublisher.hasCustomSaveFolder(this)
-        saveLocationView.text = "Saving to: $labelText  ·  ${if (custom) "custom folder" else "default"}  ✎ tap to change"
+        saveLocationView.text = "Saving to $labelText  ·  ${if (custom) "custom folder" else "default"}  ·  tap to change"
         saveLocationView.setTextColor(if (custom) accentColor else mutedColor)
     }
 
@@ -1717,14 +2093,14 @@ class MainActivity : Activity() {
         val custom = MediaPublisher.hasCustomSaveFolder(this)
         val builder = AlertDialog.Builder(this)
             .setTitle("Save downloads to")
-            .setMessage("Current folder: ${MediaPublisher.saveLocationLabel(this)}\n\nPick any folder with Android's folder picker. If that folder becomes unavailable, clippull falls back to Downloads/clippull automatically.")
+            .setMessage("Current folder: ${MediaPublisher.saveLocationLabel(this)}\n\nPick any folder with Android's folder picker. If that folder becomes unavailable, VIDZORA falls back to Downloads/VIDZORA automatically.")
             .setPositiveButton("Choose folder") { _, _ -> openFolderPicker() }
             .setNegativeButton("Cancel", null)
         if (custom) {
             builder.setNeutralButton("Use default") { _, _ ->
                 MediaPublisher.clearCustomSaveFolder(this)
                 updateSaveLocationUi()
-                Toast.makeText(this, "Downloads will save to Downloads/clippull", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Downloads will save to Downloads/VIDZORA", Toast.LENGTH_SHORT).show()
             }
         }
         builder.show()
@@ -1769,7 +2145,7 @@ class MainActivity : Activity() {
             .putBoolean(PrefsKeys.ONBOARDING_SEEN, true)
             .apply()
         val message = buildString {
-            append("Copy a link from the app you're watching, then come back and tap Paste → Fetch.\n\n")
+            append("Copy a link from the app you're watching, then come back and tap Paste → Download to fetch its formats.\n\n")
             append("YouTube: Share → Copy link (or ⋮ → Copy link)\n")
             append("TikTok: Share → Copy link\n")
             append("Instagram / Reels: ⋮ or paper-plane → Copy link\n")
@@ -1778,8 +2154,8 @@ class MainActivity : Activity() {
             append("Reddit: Share → Copy link\n")
             append("Pinterest: Share → Copy link\n")
             append("Vimeo, Twitch clips, Dailymotion, SoundCloud and many more: Share → Copy link\n\n")
-            append("Fastest way from any app: tap Share → clippull. A single shared link starts fetching automatically; Pro can batch several shared links at once.\n\n")
-            append("HD (1080p+) needs one short rewarded ad per download, or go Pro to remove ads and unlock HD/4K + batch downloads. Lower qualities and MP3 are free.")
+            append("Fastest way from any app: tap Share → VIDZORA. A single shared link starts fetching automatically; Pro can batch several shared links at once.\n\n")
+            append("HD (1080p+) needs one short rewarded ad per download, or go Pro to remove ads and unlock HD/4K + batch downloads. Lower qualities and MP3 are free.\n\nOnly download videos you have the right to keep — VIDZORA does not bypass DRM or access restrictions.")
         }
         AlertDialog.Builder(this)
             .setTitle("How to copy a video link")
@@ -1792,75 +2168,14 @@ class MainActivity : Activity() {
 
     private fun showProUpsell(reason: String) {
         AlertDialog.Builder(this)
-            .setTitle("clippull Pro")
-            .setMessage("$reason\n\nPro is a one-time purchase that removes banner and full-screen ads, unlocks HD/4K without rewarded ads, and enables batch downloads.")
-            .setPositiveButton("Unlock Pro") { _, _ -> startProPurchase() }
-            .setNeutralButton("Restore") { _, _ -> restoreProPurchase() }
-            .setNegativeButton("Not now", null)
-            .show()
-    }
-
-    private fun showProDialog() {
-        val pro = ProManager.isPro(this)
-        if (pro) {
-            AlertDialog.Builder(this)
-                .setTitle("clippull Pro ✓")
-                .setMessage("Pro is active on this device.\n\n• No banner or full-screen ads\n• HD/4K formats unlocked without rewarded ads\n• Batch downloads for multiple links\n\nThank you for supporting clippull!")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Go Pro")
+            .setTitle("VIDZORA Pro")
             .setMessage(
-                "clippull Pro is a one-time in-app purchase that:\n\n" +
-                    "• Removes all ads (banner, app open, interstitial and rewarded)\n" +
-                    "• Unlocks HD and 4K formats without watching an ad\n" +
-                    "• Enables batch downloads for multiple links\n\n" +
-                    "Purchases and restores are handled securely by Google Play Billing.",
+                "$reason\n\nUnlock once to remove ads, get HD/4K formats without rewarded ads, " +
+                    "and batch download up to 25 links.",
             )
-            .setPositiveButton("Unlock Pro") { _, _ -> startProPurchase() }
-            .setNeutralButton("Restore") { _, _ -> restoreProPurchase() }
+            .setPositiveButton("See VIDZORA Pro") { _, _ -> openPro(reason) }
             .setNegativeButton("Not now", null)
             .show()
-    }
-
-    private fun startProPurchase() {
-        if (ProManager.isPro(this)) {
-            onProActivated()
-            return
-        }
-        setStatus("Opening Google Play…")
-        ProManager.purchase(this) { success, message ->
-            if (isFinishing || isDestroyed) return@purchase
-            setStatus(null)
-            if (success) {
-                onProActivated()
-            } else {
-                AlertDialog.Builder(this)
-                    .setTitle("Couldn't unlock Pro")
-                    .setMessage(message)
-                    .setPositiveButton("OK", null)
-                    .show()
-            }
-        }
-    }
-
-    private fun restoreProPurchase() {
-        setStatus("Checking Google Play purchases…")
-        ProManager.restore(this) { success, message ->
-            if (isFinishing || isDestroyed) return@restore
-            setStatus(null)
-            if (success) {
-                onProActivated()
-            } else {
-                AlertDialog.Builder(this)
-                    .setTitle("Restore purchase")
-                    .setMessage(message)
-                    .setPositiveButton("OK", null)
-                    .show()
-            }
-        }
     }
 
     private fun onProActivated() {
@@ -1869,38 +2184,36 @@ class MainActivity : Activity() {
         interstitialAd = null
         rewardedAd = null
         rewardedInterstitialAd = null
-        if (::adView.isInitialized) {
+        if (::adView.isInitialized && !adViewDestroyed) {
+            adViewDestroyed = true
             try {
                 adView.visibility = View.GONE
                 adView.destroy()
             } catch (_: Exception) {
             }
         }
-        if (::proButton.isInitialized) {
-            proButton.text = "PRO ✓"
-            proButton.setTextColor(accentInk)
-            proButton.background = rounded(accentColor, 10)
-        }
+        renderProUi()
         if (::hdNote.isInitialized) {
             renderQualityOptions()
             updateHdNote()
         }
         refreshMainState()
-        Toast.makeText(this, "clippull Pro unlocked — ads removed", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "VIDZORA Pro unlocked — ads removed", Toast.LENGTH_LONG).show()
     }
 
     private fun checkProStateOnResume() {
         val pro = ProManager.isPro(this)
-        if (pro && !lastProState) {
-            onProActivated()
-        } else if (!pro && lastProState) {
-            lastProState = false
-            if (::proButton.isInitialized) {
-                proButton.text = "Go Pro"
-                proButton.setTextColor(textColor)
-                proButton.background = rounded(panelColor, 10, lineColor)
+        if (pro != lastProState) {
+            if (pro) {
+                onProActivated()
+            } else {
+                lastProState = false
+                renderProUi()
+                if (::hdNote.isInitialized) {
+                    renderQualityOptions()
+                    updateHdNote()
+                }
             }
-            updateHdNote()
         }
         if (pro) {
             ProManager.refreshPurchasesSilently()
@@ -1924,13 +2237,13 @@ class MainActivity : Activity() {
                     0 -> openGitHubIssue("Broken link report", buildBrokenLinkBody())
                     1 -> openGitHubIssue(
                         "Platform request",
-                        "Platform I'd like clippull to support:\n\n\n" +
+                        "Platform I'd like VIDZORA to support:\n\n\n" +
                             "Example link (optional):\n\n\n" +
                             "Notes:\n\n\n" +
                             diagnosticsText(),
                     )
                     2 -> {
-                        copyToClipboard("clippull diagnostics", diagnosticsText())
+                        copyToClipboard("VIDZORA diagnostics", diagnosticsText())
                         Toast.makeText(this, "Diagnostics copied to clipboard", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -1940,7 +2253,7 @@ class MainActivity : Activity() {
     }
 
     private fun diagnosticsText(): String = buildString {
-        append("App: clippull ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
+        append("App: VIDZORA ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
         append("Device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
         append("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n")
         append("Pro: ${ProManager.isPro(this@MainActivity)}\n")
@@ -1968,7 +2281,7 @@ class MainActivity : Activity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
-            copyToClipboard("clippull feedback", "$title\n\n$body\n\n$url")
+            copyToClipboard("VIDZORA feedback", "$title\n\n$body\n\n$url")
             Toast.makeText(this, "Couldn't open GitHub — details copied to clipboard", Toast.LENGTH_LONG).show()
         }
     }
@@ -2019,7 +2332,7 @@ class MainActivity : Activity() {
             try {
                 val updates = File(filesDir, "updates")
                 updates.listFiles()?.forEach { file ->
-                    val match = Regex("""clippull-(\d+)\.apk(?:\.part)?""").matchEntire(file.name)
+                    val match = Regex("""(?:clippull|vidzora)-(\d+)\.apk(?:\.part)?""").matchEntire(file.name)
                     val code = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                     if (code <= BuildConfig.VERSION_CODE) file.delete()
                 }
@@ -2034,7 +2347,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateApkFile(update: UpdateInfo): File =
-        File(File(filesDir, "updates"), "clippull-${update.versionCode}.apk")
+        File(File(filesDir, "updates"), "vidzora-${update.versionCode}.apk")
 
     private fun maybeCheckForUpdates() {
         val known = pendingUpdate
@@ -2074,7 +2387,7 @@ class MainActivity : Activity() {
                     instanceFollowRedirects = true
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Cache-Control", "no-cache")
-                    setRequestProperty("User-Agent", "clippull-android/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("User-Agent", "vidzora-android/${BuildConfig.VERSION_NAME}")
                 }
                 if (connection.responseCode in 200..299) {
                     val body = connection.inputStream.bufferedReader().use { it.readText() }
@@ -2214,7 +2527,7 @@ class MainActivity : Activity() {
                 connectTimeout = 15_000
                 readTimeout = 20_000
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "clippull-android/${BuildConfig.VERSION_NAME}")
+                setRequestProperty("User-Agent", "vidzora-android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Accept", "application/octet-stream")
                 if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
             }
@@ -2319,7 +2632,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Turn on automatic updates")
             .setMessage(
-                "Android needs permission to install clippull updates. " +
+                "Android needs permission to install VIDZORA updates. " +
                     "Tap Allow, then turn on \"Allow from this source\". " +
                     "After that, updates download and open the installer automatically.",
             )
@@ -2342,7 +2655,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
                 Toast.makeText(
                     this,
-                    "Open Settings and allow installs for clippull",
+                    "Open Settings and allow installs for VIDZORA",
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -2369,7 +2682,7 @@ class MainActivity : Activity() {
                 .putLong(KEY_INSTALL_PROMPT_AT, now)
                 .putInt(KEY_INSTALL_PROMPT_CODE, update.versionCode)
                 .apply()
-            showUpdateStatus("Opening installer for clippull ${update.versionName}…")
+            showUpdateStatus("Opening installer for VIDZORA ${update.versionName}…")
             startActivity(intent)
         } catch (_: Exception) {
             showUpdateStatus("Update ${update.versionName} ready — tap to install")
@@ -2484,6 +2797,7 @@ class MainActivity : Activity() {
         )
 
         if (info.canRequestAds()) initializeAdsIfNeeded()
+        Log.i(AD_LOG_TAG, "Consent status=${info.consentStatus} canRequestAds=${info.canRequestAds()}")
     }
 
     private fun initializeAdsIfNeeded() {
@@ -2505,10 +2819,23 @@ class MainActivity : Activity() {
 
     private fun loadBanner() {
         if (ProManager.isPro(this)) return
-        if (!::adView.isInitialized) return
+        if (!::adView.isInitialized || adViewDestroyed) return
+        if (isFinishing || isDestroyed) return
         if (adView.visibility != View.VISIBLE) adView.visibility = View.VISIBLE
+        adView.adListener = object : AdListener() {
+            override fun onAdLoaded() {
+                Log.i(AD_LOG_TAG, "Banner loaded")
+            }
+
+            override fun onAdFailedToLoad(error: LoadAdError) {
+                Log.w(
+                    AD_LOG_TAG,
+                    "Banner failed: code=${error.code} domain=${error.domain} message=${error.message}",
+                )
+            }
+        }
         adView.post {
-            if (isFinishing || isDestroyed || ProManager.isPro(this)) return@post
+            if (isFinishing || isDestroyed || ProManager.isPro(this) || adViewDestroyed) return@post
             val widthDp =
                 (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
             adView.setAdSize(
@@ -2538,6 +2865,7 @@ class MainActivity : Activity() {
                 }
 
                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    Log.w(AD_LOG_TAG, "App Open failed: code=${loadAdError.code} domain=${loadAdError.domain} message=${loadAdError.message}")
                     loadingAppOpen = false
                     if (!isFinishing && !isDestroyed && !ProManager.isPro(this@MainActivity)) {
                         handler.postDelayed({ loadAppOpen() }, RETRY_MS)
@@ -2600,6 +2928,7 @@ class MainActivity : Activity() {
                 }
 
                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    Log.w(AD_LOG_TAG, "Rewarded interstitial failed: code=${loadAdError.code} domain=${loadAdError.domain} message=${loadAdError.message}")
                     loadingRewardedInterstitial = false
                     if (!isFinishing && !isDestroyed && !ProManager.isPro(this@MainActivity)) {
                         handler.postDelayed({ loadRewardedInterstitial() }, RETRY_MS)
@@ -2676,6 +3005,7 @@ class MainActivity : Activity() {
                 }
 
                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    Log.w(AD_LOG_TAG, "Interstitial failed: code=${loadAdError.code} domain=${loadAdError.domain} message=${loadAdError.message}")
                     loadingInterstitial = false
                     if (!isFinishing && !isDestroyed && !ProManager.isPro(this@MainActivity)) {
                         handler.postDelayed({ loadInterstitial() }, RETRY_MS)
@@ -2726,6 +3056,7 @@ class MainActivity : Activity() {
                 }
 
                 override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    Log.w(AD_LOG_TAG, "Rewarded failed: code=${loadAdError.code} domain=${loadAdError.domain} message=${loadAdError.message}")
                     loadingRewarded = false
                     if (!isFinishing && !isDestroyed && !ProManager.isPro(this@MainActivity)) {
                         handler.postDelayed({ loadRewarded() }, RETRY_MS)
@@ -2810,12 +3141,12 @@ class MainActivity : Activity() {
             wentBackgroundAt = System.currentTimeMillis()
             appOpenEligible = false
         }
-        if (::adView.isInitialized) adView.pause()
+        if (::adView.isInitialized && !adViewDestroyed) adView.pause()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::adView.isInitialized && !ProManager.isPro(this)) adView.resume()
+        if (::adView.isInitialized && !adViewDestroyed && !ProManager.isPro(this)) adView.resume()
         isForeground = true
 
         val now = System.currentTimeMillis()
@@ -2839,7 +3170,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         DownloadManager.removeListener(downloadListener)
         handler.removeCallbacksAndMessages(null)
-        if (::adView.isInitialized) adView.destroy()
+        if (::adView.isInitialized && !adViewDestroyed) { adViewDestroyed = true; adView.destroy() }
         super.onDestroy()
     }
 
@@ -2863,6 +3194,7 @@ class MainActivity : Activity() {
         private const val REQ_POST_NOTIFICATIONS = 4118
         private const val REQ_WRITE_STORAGE = 4119
 
+        private const val AD_LOG_TAG = "VIDZORA-Ads"
         private const val ENGINE_STARTING = "Preparing downloader…"
 
         private const val UPDATE_MANIFEST_URL =

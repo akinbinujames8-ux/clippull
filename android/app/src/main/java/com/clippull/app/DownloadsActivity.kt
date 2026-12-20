@@ -1,12 +1,16 @@
 package com.clippull.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -16,24 +20,43 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.text.SimpleDateFormat
-import java.util.Date
+import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.LoadAdError
+import com.google.android.gms.ads.MobileAds
+import com.google.android.ump.ConsentInformation
+import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.FormError
+import com.google.android.ump.UserMessagingPlatform
 import java.util.Locale
 
+/**
+ * VIDZORA download manager. Shows the real state reported by [DownloadManager]:
+ * progress, speed, ETA, errors, pause/resume, cancel, retry and completed files.
+ */
 class DownloadsActivity : Activity() {
     private enum class Tab { ACTIVE, COMPLETED }
 
     private lateinit var palette: Palette
-    private lateinit var tabActive: Button
-    private lateinit var tabCompleted: Button
+    private lateinit var root: LinearLayout
+    private lateinit var tabActive: TextView
+    private lateinit var tabCompleted: TextView
     private lateinit var clearBtn: Button
+    private lateinit var subtitle: TextView
     private lateinit var scrollView: ScrollView
     private lateinit var listContainer: LinearLayout
-    private lateinit var footer: TextView
+    private lateinit var adContainer: LinearLayout
+
+    private var adView: AdView? = null
+    private var adsInitialized = false
+    private var adsInitializing = false
+    private var adDestroyed = false
 
     private var tab = Tab.ACTIVE
     private var refreshPosted = false
-    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val handler = Handler(Looper.getMainLooper())
     private val listener = DownloadManager.Listener { scheduleRefresh() }
     private val refreshRunnable = Runnable {
         refreshPosted = false
@@ -42,10 +65,14 @@ class DownloadsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        palette = AppTheme.palette(ThemeMode.from(this))
+        palette = AppTheme.palette(this)
         AppTheme.applyWindow(this, palette)
         DownloadManager.init(applicationContext)
+        ProManager.init(applicationContext)
         buildUi()
+        setContentView(root)
+        AppTheme.applyInsets(root)
+        setupBanner()
     }
 
     override fun onStart() {
@@ -61,98 +88,174 @@ class DownloadsActivity : Activity() {
         refreshPosted = false
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (!adDestroyed) {
+            try {
+                adView?.pause()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (ProManager.isPro(this)) {
+            removeBanner()
+        } else if (!adDestroyed) {
+            try {
+                adView?.resume()
+            } catch (_: Exception) {
+            }
+        }
+        renderNow()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        if (!adDestroyed) {
+            adDestroyed = true
+            try {
+                adView?.destroy()
+            } catch (_: Exception) {
+            }
+        }
         super.onDestroy()
     }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.bg)
-            setPadding(dp(16), dp(18), dp(16), dp(10))
         }
 
+        val headerWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), 0)
+        }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val back = uiButton("‹ Home", palette, primary = false).apply {
-            setOnClickListener { finish() }
-        }
-        header.addView(back, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         header.addView(
-            uiLabel("Downloads", 22f, palette.text, bold = true).apply {
-                setPadding(dp(14), 0, 0, 0)
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(uiLabel("Downloads", 25f, palette.text, bold = true))
+                subtitle = uiLabel("Real progress from the on-device downloader", 12f, palette.muted).apply {
+                    setPadding(0, dp(3), 0, 0)
+                    maxLines = 2
+                }
+                addView(subtitle)
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
-        root.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        header.addView(
+            iconButton(
+                R.drawable.ic_nav_home,
+                palette,
+                backgroundTint = palette.panel,
+                content = "Home",
+            ).apply {
+                background = roundedDrawable(palette.panel, 14, palette.line)
+                setOnClickListener { openTab(NavTab.HOME) }
+            },
+        )
+        headerWrap.addView(header)
 
         val tabs = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(14), 0, 0)
+            setPadding(0, dp(16), 0, 0)
         }
-        tabActive = uiButton("Active", palette, primary = true).apply {
+        tabActive = makeTab().apply {
             setOnClickListener {
                 if (tab != Tab.ACTIVE) {
                     tab = Tab.ACTIVE
-                    renderNow()
                     scrollView.scrollTo(0, 0)
+                    renderNow()
                 }
             }
         }
-        tabCompleted = uiButton("Completed", palette, primary = false).apply {
+        tabCompleted = makeTab().apply {
             setOnClickListener {
                 if (tab != Tab.COMPLETED) {
                     tab = Tab.COMPLETED
-                    renderNow()
                     scrollView.scrollTo(0, 0)
+                    renderNow()
                 }
             }
         }
         tabs.addView(tabActive, weightedParams(1f, 8))
         tabs.addView(tabCompleted, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(tabs, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        headerWrap.addView(tabs)
 
         val subRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, 0)
         }
-        footer = uiLabel("", 12f, palette.muted).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+        footerText = uiLabel("", 12f, palette.muted).apply { maxLines = 1 }
+        subRow.addView(footerText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        clearBtn = uiButton("Clear history", palette, primary = false).apply {
+            textSize = 12f
+            minHeight = dp(34)
+            minimumHeight = dp(34)
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { confirmClear() }
         }
-        subRow.addView(footer, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        clearBtn = uiButton("Clear", palette, primary = false).apply {
-            textSize = 13f
-            minHeight = dp(36)
-            minimumHeight = dp(36)
-            setOnClickListener {
-                DownloadManager.clearCompleted()
-                Toast.makeText(this@DownloadsActivity, "Cleared finished and failed items", Toast.LENGTH_SHORT).show()
-                scheduleRefresh()
-            }
-        }
-        subRow.addView(clearBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(subRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        subRow.addView(clearBtn)
+        headerWrap.addView(subRow)
+        root.addView(headerWrap)
 
         scrollView = ScrollView(this).apply {
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            setPadding(0, dp(8), 0, 0)
         }
         listContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(24))
+            setPadding(dp(20), dp(12), dp(20), dp(24))
         }
         scrollView.addView(
             listContainer,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
         )
         root.addView(scrollView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
+
+        adContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        root.addView(
+            adContainer,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        root.addView(
+            bottomNav(NavTab.DOWNLOADS, palette),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+    }
+
+    private lateinit var footerText: TextView
+
+    private fun makeTab(): TextView = TextView(this).apply {
+        textSize = 13.5f
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        setPadding(dp(8), dp(12), dp(8), dp(12))
+        isClickable = true
+        isFocusable = true
+    }
+
+    private fun styleTab(view: TextView, selected: Boolean) {
+        view.setTextColor(if (selected) palette.accent else palette.muted)
+        view.typeface = Typeface.create(
+            "sans-serif-medium",
+            if (selected) Typeface.BOLD else Typeface.NORMAL,
+        )
+        view.background = if (selected) {
+            roundedDrawable(palette.selectedBg, 16, palette.accent)
+        } else {
+            roundedDrawable(palette.panel, 16, palette.line)
+        }
     }
 
     private fun scheduleRefresh() {
@@ -162,93 +265,131 @@ class DownloadsActivity : Activity() {
     }
 
     private fun renderNow() {
+        if (!::listContainer.isInitialized) return
         val all = DownloadManager.snapshot()
         val active = all.filter { it.status != DownloadStatus.COMPLETED }
+            .sortedByDescending { it.createdAt }
         val completed = all.filter { it.status == DownloadStatus.COMPLETED }
             .sortedByDescending { it.completedAt }
+        val failedCount = all.count { it.status == DownloadStatus.FAILED }
         val stats = DownloadManager.stats(this)
 
-        tabActive.text = "Active (${active.size})"
-        tabCompleted.text = "Completed (${completed.size})"
+        tabActive.text = "Active ${active.size}"
+        tabCompleted.text = "Completed ${completed.size}"
         styleTab(tabActive, tab == Tab.ACTIVE)
         styleTab(tabCompleted, tab == Tab.COMPLETED)
-        clearBtn.visibility = if (tab == Tab.COMPLETED && (completed.isNotEmpty() || all.any { it.status == DownloadStatus.FAILED })) {
+        clearBtn.visibility = if (tab == Tab.COMPLETED && (completed.isNotEmpty() || failedCount > 0)) {
             View.VISIBLE
         } else {
             View.GONE
         }
-        footer.text = "Total saved: ${stats.files} file${if (stats.files == 1L) "" else "s"} · ${MediaPublisher.formatBytes(stats.bytes)}"
+        subtitle.text = when {
+            active.isEmpty() && completed.isEmpty() -> "Real progress from the on-device downloader"
+            active.isEmpty() -> "${completed.size} saved · ${MediaPublisher.formatBytes(stats.bytes)} in your library"
+            else -> "${active.size} active · ${completed.size} completed · ${MediaPublisher.formatBytes(stats.bytes)} saved"
+        }
+        footerText.text = if (tab == Tab.ACTIVE) {
+            val downloading = active.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.MERGING }
+            val queued = active.count { it.status == DownloadStatus.QUEUED }
+            val paused = active.count { it.status == DownloadStatus.PAUSED }
+            val failed = active.count { it.status == DownloadStatus.FAILED }
+            listOfNotNull(
+                downloading.takeIf { it > 0 }?.let { "$it downloading" },
+                queued.takeIf { it > 0 }?.let { "$it queued" },
+                paused.takeIf { it > 0 }?.let { "$it paused" },
+                failed.takeIf { it > 0 }?.let { "$it failed" },
+            ).joinToString(" · ").ifBlank { "Nothing in progress" }
+        } else {
+            "Total saved: ${stats.files} file${if (stats.files == 1L) "" else "s"} · ${MediaPublisher.formatBytes(stats.bytes)}"
+        }
+
+        if (ProManager.isPro(this)) removeBanner()
 
         val scrollY = scrollView.scrollY
         listContainer.removeAllViews()
         if (tab == Tab.ACTIVE) {
             if (active.isEmpty()) {
-                addEmpty("No active downloads", "Paste a link on the home screen to start a download. Queued, paused and failed downloads show up here.")
+                listContainer.addView(
+                    emptyBlock(
+                        R.drawable.ic_nav_downloads,
+                        "No active downloads",
+                        "Paste a link on Home to start. Queued, downloading, paused and failed tasks show up here with real progress, speed and controls.",
+                        palette,
+                    ),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                )
             } else {
-                active.sortedByDescending { it.createdAt }.forEach { addActiveCard(it) }
+                active.forEach { addActiveCard(it) }
             }
         } else {
             if (completed.isEmpty()) {
-                addEmpty("No completed downloads yet", "Finished files and past links show up here so you can play, trim or re-download them.")
+                listContainer.addView(
+                    emptyBlock(
+                        R.drawable.ic_library,
+                        "No completed downloads yet",
+                        "Finished files appear here with play, trim, share, open and re-download options. Your library keeps them ready to watch.",
+                        palette,
+                    ),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                )
             } else {
                 completed.forEach { addCompletedCard(it) }
             }
         }
-        scrollView.post { scrollView.scrollTo(0, scrollY) }
-    }
-
-    private fun styleTab(button: Button, selected: Boolean) {
-        button.setTextColor(if (selected) palette.accentInk else palette.text)
-        button.background = if (selected) {
-            roundedDrawable(palette.accent, 12)
-        } else {
-            roundedDrawable(palette.panel, 12, palette.line)
-        }
-    }
-
-    private fun addEmpty(title: String, body: String) {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(18), dp(42), dp(18), dp(30))
-        }
-        box.addView(uiLabel(title, 17f, palette.text, bold = true))
-        box.addView(
-            uiLabel(body, 13f, palette.muted).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, dp(8), 0, 0)
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
-        )
-        listContainer.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scrollView.post { scrollView.scrollTo(0, scrollY.coerceAtLeast(0)) }
     }
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedDrawable(palette.panel, 16, palette.line)
-        setPadding(dp(14), dp(14), dp(14), dp(14))
+        background = roundedDrawable(palette.panel, 20, palette.line)
+        setPadding(dp(14), dp(14), dp(14), dp(13))
     }
 
-    private fun addCardWithSpacing(card: LinearLayout) {
+    private fun addCard(card: LinearLayout) {
         listContainer.addView(
             card,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
+                bottomMargin = dp(10)
             },
         )
     }
 
+    private fun actionButton(label: String, primary: Boolean, compact: Boolean = true): Button =
+        uiButton(label, palette, primary).apply {
+            textSize = if (compact) 13f else 14f
+            minHeight = dp(42)
+            minimumHeight = dp(42)
+            setPadding(dp(6), 0, dp(6), 0)
+            maxLines = 1
+        }
+
     private fun addActiveCard(task: DownloadTask) {
         val card = card()
-        card.addView(
-            uiLabel(task.title.ifBlank { "Video" }, 16f, palette.text, bold = true).apply {
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        top.addView(
+            uiLabel(task.title.ifBlank { "Video" }, 15.5f, palette.text, bold = true).apply {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(dp(2).toFloat(), 1f)
             },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(10) },
         )
+        top.addView(statusChip(task.status, palette))
+        card.addView(top)
+
         val meta = buildString {
-            append(task.optionLabel.ifBlank { "Video" })
-            if (task.source.isNotBlank()) append(" · ${task.source.lowercase().replaceFirstChar { it.uppercase() }}")
+            if (task.optionLabel.isNotBlank()) append(task.optionLabel)
+            if (task.sizeBytes > 0) {
+                if (isNotEmpty()) append(" · ")
+                append(MediaPublisher.formatBytes(task.sizeBytes))
+            }
+            if (task.source.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(task.source.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) })
+            }
             if (task.withSubtitles) append(" · Subtitles")
             if (task.trimStartMs >= 0 && task.trimEndMs > task.trimStartMs) {
                 append(" · Trim ${formatTime(task.trimStartMs)}–${formatTime(task.trimEndMs)}")
@@ -256,7 +397,7 @@ class DownloadsActivity : Activity() {
         }
         card.addView(
             uiLabel(meta, 12f, palette.muted).apply {
-                setPadding(0, dp(4), 0, 0)
+                setPadding(0, dp(5), 0, 0)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             },
@@ -278,20 +419,22 @@ class DownloadsActivity : Activity() {
         card.addView(
             bar,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(12)
+                topMargin = dp(13)
             },
         )
 
         val statusLine = when (task.status) {
             DownloadStatus.QUEUED -> "Queued — waits for the current download"
             DownloadStatus.DOWNLOADING -> buildString {
-                append("Downloading ${task.progress}%")
+                append("${task.progress}%")
                 if (task.speed.isNotBlank()) append(" · ${task.speed}")
                 if (task.etaSeconds >= 0) append(" · ${formatClock(task.etaSeconds)} left")
             }
             DownloadStatus.MERGING -> task.message.ifBlank { "Merging audio + video…" }
             DownloadStatus.PAUSED -> if (task.message.contains("interrupted", ignoreCase = true)) {
                 "Interrupted — tap Resume to continue"
+            } else if (task.message.contains("Wi-Fi", ignoreCase = true)) {
+                "Waiting for Wi-Fi — resume when connected"
             } else {
                 "Paused"
             }
@@ -301,23 +444,33 @@ class DownloadsActivity : Activity() {
         card.addView(
             uiLabel(
                 statusLine,
-                13f,
+                if (task.status == DownloadStatus.FAILED) 12.5f else 13f,
                 when (task.status) {
                     DownloadStatus.FAILED -> palette.danger
                     DownloadStatus.PAUSED -> palette.muted
                     else -> palette.text
                 },
-            ).apply { setPadding(0, dp(8), 0, 0) },
+            ).apply {
+                setPadding(0, dp(8), 0, 0)
+                if (task.status == DownloadStatus.FAILED) setLineSpacing(dp(2).toFloat(), 1f)
+            },
         )
+        if (task.status == DownloadStatus.FAILED && task.error.isNotBlank()) {
+            card.addView(
+                uiLabel("Check your connection or the link, then retry.", 12f, palette.muted).apply {
+                    setPadding(0, dp(4), 0, 0)
+                },
+            )
+        }
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(13), 0, 0)
         }
         when (task.status) {
             DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.MERGING -> {
                 actions.addView(
-                    uiButton("Pause", palette, primary = false).apply {
+                    actionButton("Pause", primary = false).apply {
                         setOnClickListener {
                             DownloadManager.pause(task.id)
                             scheduleRefresh()
@@ -326,19 +479,16 @@ class DownloadsActivity : Activity() {
                     weightedParams(1f, 8),
                 )
                 actions.addView(
-                    uiButton("Cancel", palette, primary = false).apply {
-                        setOnClickListener {
-                            DownloadManager.remove(task.id)
-                            scheduleRefresh()
-                        }
+                    actionButton("Cancel", primary = false).apply {
+                        setTextColor(palette.danger)
+                        setOnClickListener { confirmCancel(task) }
                     },
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
                 )
             }
-            DownloadStatus.PAUSED, DownloadStatus.FAILED -> {
+            DownloadStatus.PAUSED -> {
                 actions.addView(
-                    uiButton(if (task.status == DownloadStatus.FAILED) "Retry" else "Resume", palette, primary = true).apply {
-                        isEnabled = true
+                    actionButton("Resume", primary = true).apply {
                         setOnClickListener {
                             DownloadManager.resume(task.id)
                             scheduleRefresh()
@@ -347,11 +497,27 @@ class DownloadsActivity : Activity() {
                     weightedParams(1f, 8),
                 )
                 actions.addView(
-                    uiButton("Remove", palette, primary = false).apply {
+                    actionButton("Cancel", primary = false).apply {
+                        setTextColor(palette.danger)
+                        setOnClickListener { confirmCancel(task) }
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+            }
+            DownloadStatus.FAILED -> {
+                actions.addView(
+                    actionButton("Retry", primary = true).apply {
                         setOnClickListener {
-                            DownloadManager.remove(task.id)
+                            DownloadManager.resume(task.id)
+                            Toast.makeText(this@DownloadsActivity, "Added back to the queue", Toast.LENGTH_SHORT).show()
                             scheduleRefresh()
                         }
+                    },
+                    weightedParams(1f, 8),
+                )
+                actions.addView(
+                    actionButton("Remove", primary = false).apply {
+                        setOnClickListener { confirmRemove(task) }
                     },
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
                 )
@@ -359,38 +525,47 @@ class DownloadsActivity : Activity() {
             else -> Unit
         }
         if (actions.childCount > 0) card.addView(actions)
-        addCardWithSpacing(card)
+        addCard(card)
     }
 
     private fun addCompletedCard(task: DownloadTask) {
         val card = card()
-        card.addView(
-            uiLabel(task.title.ifBlank { task.outputName.ifBlank { "Video" } }, 16f, palette.text, bold = true).apply {
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        top.addView(
+            uiLabel(task.title.ifBlank { task.outputName.ifBlank { "Video" } }, 15.5f, palette.text, bold = true).apply {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(dp(2).toFloat(), 1f)
             },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(10) },
         )
+        top.addView(statusChip(task.status, palette))
+        card.addView(top)
+
         val details = buildString {
             append(task.outputName.ifBlank { "Saved file" })
             if (task.sizeBytes > 0) append(" · ${MediaPublisher.formatBytes(task.sizeBytes)}")
-            append(" · ${task.optionLabel.ifBlank { "Video" }}")
+            if (task.optionLabel.isNotBlank()) append(" · ${task.optionLabel}")
             if (task.withSubtitles) append(" · Subtitles")
         }
         card.addView(
             uiLabel(details, 12f, palette.text).apply {
-                setPadding(0, dp(4), 0, 0)
+                setPadding(0, dp(5), 0, 0)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             },
         )
         val meta = buildString {
-            append(SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(task.completedAt)))
+            append(formatShortDate(task.completedAt))
             if (task.source.isNotBlank()) append(" · ${task.source}")
             if (task.message.isNotBlank()) append(" · ${task.message}")
         }
         card.addView(
             uiLabel(meta, 12f, palette.muted).apply {
-                setPadding(0, dp(3), 0, 0)
+                setPadding(0, dp(4), 0, 0)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             },
@@ -406,12 +581,13 @@ class DownloadsActivity : Activity() {
         }
 
         val playable = isPlayable(task)
+        val canShare = StorageTools.canShare(task)
         val firstRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(13), 0, 0)
         }
         firstRow.addView(
-            uiButton("Play", palette, primary = true).apply {
+            actionButton("Play", primary = true).apply {
                 isEnabled = playable
                 alpha = if (playable) 1f else 0.5f
                 setOnClickListener {
@@ -424,7 +600,7 @@ class DownloadsActivity : Activity() {
             weightedParams(1f, 8),
         )
         firstRow.addView(
-            uiButton("Trim", palette, primary = false).apply {
+            actionButton("Trim", primary = false).apply {
                 isEnabled = playable
                 alpha = if (playable) 1f else 0.5f
                 setOnClickListener {
@@ -437,10 +613,14 @@ class DownloadsActivity : Activity() {
             weightedParams(1f, 8),
         )
         firstRow.addView(
-            uiButton("Open", palette, primary = false).apply {
-                isEnabled = task.outputUri.startsWith("content://")
-                alpha = if (isEnabled) 1f else 0.45f
-                setOnClickListener { openExternally(task) }
+            actionButton("Share", primary = false).apply {
+                isEnabled = canShare
+                alpha = if (canShare) 1f else 0.5f
+                setOnClickListener {
+                    if (!StorageTools.shareTask(this@DownloadsActivity, task)) {
+                        Toast.makeText(this@DownloadsActivity, "Couldn't share that file", Toast.LENGTH_SHORT).show()
+                    }
+                }
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
@@ -451,8 +631,17 @@ class DownloadsActivity : Activity() {
             setPadding(0, dp(8), 0, 0)
         }
         secondRow.addView(
-            uiButton("Re-download", palette, primary = false).apply {
+            actionButton("Open", primary = false).apply {
+                isEnabled = task.outputUri.startsWith("content://")
+                alpha = if (isEnabled) 1f else 0.45f
+                setOnClickListener { openExternally(task) }
+            },
+            weightedParams(1f, 8),
+        )
+        secondRow.addView(
+            actionButton("Re-download", primary = false).apply {
                 isEnabled = task.url.isNotBlank()
+                alpha = if (isEnabled) 1f else 0.45f
                 setOnClickListener {
                     if (task.url.isNotBlank()) {
                         DownloadManager.redownload(this@DownloadsActivity, task)
@@ -465,16 +654,14 @@ class DownloadsActivity : Activity() {
             weightedParams(1f, 8),
         )
         secondRow.addView(
-            uiButton("Remove from history", palette, primary = false).apply {
-                setOnClickListener {
-                    DownloadManager.remove(task.id)
-                    scheduleRefresh()
-                }
+            actionButton("Remove", primary = false).apply {
+                setTextColor(palette.danger)
+                setOnClickListener { confirmRemove(task) }
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         card.addView(secondRow)
-        addCardWithSpacing(card)
+        addCard(card)
     }
 
     private fun isPlayable(task: DownloadTask): Boolean {
@@ -492,6 +679,135 @@ class DownloadsActivity : Activity() {
         } catch (_: Exception) {
             Toast.makeText(this, "No app on this device can open that file", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun confirmCancel(task: DownloadTask) {
+        AlertDialog.Builder(this)
+            .setTitle("Cancel download?")
+            .setMessage("\"${task.title.ifBlank { "Video" }}\" will be stopped and removed from the queue. Partial data is deleted.")
+            .setPositiveButton("Cancel download") { _, _ ->
+                DownloadManager.remove(task.id)
+                scheduleRefresh()
+            }
+            .setNegativeButton("Keep downloading", null)
+            .show()
+    }
+
+    private fun confirmRemove(task: DownloadTask) {
+        AlertDialog.Builder(this)
+            .setTitle("Remove from history?")
+            .setMessage("This removes the entry from VIDZORA's history. Saved files stay in your library and download folder until you delete them there.")
+            .setPositiveButton("Remove") { _, _ ->
+                DownloadManager.remove(task.id)
+                scheduleRefresh()
+            }
+            .setNegativeButton("Keep", null)
+            .show()
+    }
+
+    private fun confirmClear() {
+        val removable = DownloadManager.snapshot().count {
+            it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.FAILED
+        }
+        if (removable == 0) return
+        AlertDialog.Builder(this)
+            .setTitle("Clear history")
+            .setMessage("Remove $removable finished and failed entr${if (removable == 1) "y" else "ies"}? Saved files stay in your library and download folder; active downloads are kept.")
+            .setPositiveButton("Clear history") { _, _ ->
+                DownloadManager.clearCompleted()
+                Toast.makeText(this, "History cleared — saved files kept", Toast.LENGTH_SHORT).show()
+                scheduleRefresh()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---- AdMob banner (free users only, consent-aware) ----------------------
+
+    private fun setupBanner() {
+        if (ProManager.isPro(this)) return
+        val consent = UserMessagingPlatform.getConsentInformation(this)
+        if (consent.canRequestAds()) {
+            initAds()
+            return
+        }
+        try {
+            consent.requestConsentInfoUpdate(
+                this,
+                ConsentRequestParameters.Builder().build(),
+                object : ConsentInformation.OnConsentInfoUpdateSuccessListener {
+                    override fun onConsentInfoUpdateSuccess() {
+                        UserMessagingPlatform.loadAndShowConsentFormIfRequired(this@DownloadsActivity) { _: FormError? ->
+                            if (consent.canRequestAds()) initAds()
+                        }
+                    }
+                },
+                object : ConsentInformation.OnConsentInfoUpdateFailureListener {
+                    override fun onConsentInfoUpdateFailure(requestError: FormError) {
+                        if (consent.canRequestAds()) initAds()
+                    }
+                },
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun initAds() {
+        if (adsInitialized || adsInitializing || isFinishing || isDestroyed || ProManager.isPro(this) || adDestroyed) return
+        adsInitializing = true
+        MobileAds.initialize(this) {
+            adsInitializing = false
+            if (isFinishing || isDestroyed || ProManager.isPro(this@DownloadsActivity) || adDestroyed) return@initialize
+            adsInitialized = true
+            loadBanner()
+        }
+    }
+
+    private fun loadBanner() {
+        if (!adsInitialized || ProManager.isPro(this) || isFinishing || isDestroyed || adDestroyed) return
+        adContainer.visibility = View.VISIBLE
+        var view = adView
+        if (view == null) {
+            view = AdView(this).apply {
+                adUnitId = BuildConfig.ADMOB_BANNER_ID
+                adListener = object : AdListener() {
+                    override fun onAdLoaded() {
+                        Log.i("VIDZORA-Ads", "Downloads banner loaded")
+                    }
+
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        Log.w(
+                            "VIDZORA-Ads",
+                            "Downloads banner failed: code=${error.code} domain=${error.domain} message=${error.message}",
+                        )
+                    }
+                }
+            }
+            adView = view
+            adContainer.addView(
+                view,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+        }
+        val banner = view
+        banner.post {
+            if (isFinishing || isDestroyed || ProManager.isPro(this) || adDestroyed) return@post
+            val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
+            banner.setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, widthDp))
+            banner.loadAd(AdRequest.Builder().build())
+        }
+    }
+
+    private fun removeBanner() {
+        if (adDestroyed) return
+        val view = adView ?: return
+        adDestroyed = true
+        try {
+            view.destroy()
+        } catch (_: Exception) {
+        }
+        adContainer.removeAllViews()
+        adContainer.visibility = View.GONE
     }
 
     private fun formatTime(ms: Long): String {

@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">clippull</string>
+    <string name="app_name">VIDZORA</string>
+    <string name="app_tagline">Your videos. Your world.</string>
+    <string name="download_channel">VIDZORA downloads</string>
+    <string name="download_channel_description">Background download progress</string>
+    <string name="completed_channel">Finished downloads</string>
+    <string name="completed_channel_description">Alerts when a VIDZORA download finishes or fails</string>
 </resources>

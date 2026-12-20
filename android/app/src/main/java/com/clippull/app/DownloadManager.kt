@@ -1,5 +1,6 @@
 package com.clippull.app
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,11 +8,16 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -99,6 +105,7 @@ object DownloadManager {
     private const val KEY_TOTAL_FILES = "total_files"
     private const val KEY_TOTAL_BYTES = "total_bytes"
     private const val MAX_HISTORY = 100
+    private const val COMPLETED_CHANNEL_ID = "vidzora_completed"
 
     private val lock = Any()
     private val engineLock = Any()
@@ -111,6 +118,7 @@ object DownloadManager {
     private var loaded = false
     private var workerRunning = false
     private var engineReady = false
+    private var networkCallbackRegistered = false
     private var totalFiles = 0L
     private var totalBytes = 0L
 
@@ -134,14 +142,104 @@ object DownloadManager {
     )
 
     fun init(context: Context) {
+        val app = context.applicationContext
+        var firstLoad = false
         synchronized(lock) {
             if (loaded) return
-            appContext = context.applicationContext
+            appContext = app
             loadLocked()
             loaded = true
+            firstLoad = true
             scheduleLocked()
         }
+        if (firstLoad) registerNetworkCallback(app)
         notifyChanged()
+    }
+
+    private fun registerNetworkCallback(context: Context) {
+        if (networkCallbackRegistered) return
+        networkCallbackRegistered = true
+        try {
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    resumeWifiWaiting()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    resumeWifiWaiting()
+                }
+            })
+        } catch (_: Exception) {
+            networkCallbackRegistered = false
+        }
+    }
+
+    private fun wifiOnlyEnabled(): Boolean {
+        val ctx = appContext ?: return false
+        return ctx.appPrefs().getBoolean(PrefsKeys.WIFI_ONLY, false)
+    }
+
+    private fun canDownloadNow(): Boolean {
+        if (!wifiOnlyEnabled()) return true
+        val ctx = appContext ?: return true
+        return try {
+            val manager = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            manager.isActiveNetworkMetered.not()
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /**
+     * Called after the Wi-Fi-only setting changes. Queued work is held while
+     * on metered data and automatically resumed once an unmetered network returns.
+     */
+    fun onNetworkPolicyChanged() {
+        if (!canDownloadNow()) {
+            val changed = synchronized(lock) {
+                var updated = false
+                for (index in tasks.indices) {
+                    val task = tasks[index]
+                    if (task.status == DownloadStatus.QUEUED) {
+                        tasks[index] = task.copy(
+                            status = DownloadStatus.PAUSED,
+                            speed = "",
+                            etaSeconds = -1L,
+                            message = "Waiting for Wi-Fi",
+                        )
+                        updated = true
+                    }
+                }
+                if (updated) persistLocked()
+                updated
+            }
+            if (changed) notifyChanged()
+        } else {
+            resumeWifiWaiting()
+        }
+    }
+
+    private fun resumeWifiWaiting() {
+        if (!canDownloadNow()) return
+        val changed = synchronized(lock) {
+            var updated = false
+            for (index in tasks.indices) {
+                val task = tasks[index]
+                if (task.status == DownloadStatus.PAUSED &&
+                    task.message.startsWith("Waiting for Wi-Fi")
+                ) {
+                    tasks[index] = task.copy(status = DownloadStatus.QUEUED, message = "queued")
+                    updated = true
+                }
+            }
+            if (updated) {
+                persistLocked()
+                scheduleLocked()
+            }
+            updated
+        }
+        if (changed) notifyChanged()
     }
 
     fun addListener(listener: Listener) {
@@ -445,7 +543,7 @@ object DownloadManager {
         if (tasks.none { it.status == DownloadStatus.QUEUED }) return
         workerRunning = true
         DownloadService.start(ctx)
-        Thread({ runQueue() }, "clippull-download-queue").start()
+        Thread({ runQueue() }, "vidzora-download-queue").start()
     }
 
     private fun maybeStopServiceLocked() {
@@ -463,27 +561,45 @@ object DownloadManager {
     private fun runQueue() {
         while (true) {
             val next: DownloadTask? = synchronized(lock) {
-                val candidate = tasks.filter { it.status == DownloadStatus.QUEUED }
-                    .minByOrNull { it.createdAt }
-                if (candidate == null) {
+                if (!canDownloadNow()) {
+                    for (index in tasks.indices) {
+                        val waiting = tasks[index]
+                        if (waiting.status == DownloadStatus.QUEUED) {
+                            tasks[index] = waiting.copy(
+                                status = DownloadStatus.PAUSED,
+                                speed = "",
+                                etaSeconds = -1L,
+                                message = "Waiting for Wi-Fi",
+                            )
+                        }
+                    }
                     workerRunning = false
                     maybeStopServiceLocked()
                     persistLocked()
                     null
                 } else {
-                    val pid = "clippull-${candidate.id.take(8)}-${System.currentTimeMillis()}"
-                    val updated = candidate.copy(
-                        status = DownloadStatus.DOWNLOADING,
-                        speed = "",
-                        etaSeconds = -1L,
-                        error = "",
-                        message = "starting download…",
-                        processId = pid,
-                        attempt = candidate.attempt + 1,
-                    )
-                    replaceLocked(updated)
-                    persistLocked()
-                    updated
+                    val candidate = tasks.filter { it.status == DownloadStatus.QUEUED }
+                        .minByOrNull { it.createdAt }
+                    if (candidate == null) {
+                        workerRunning = false
+                        maybeStopServiceLocked()
+                        persistLocked()
+                        null
+                    } else {
+                        val pid = "vidzora-${candidate.id.take(8)}-${System.currentTimeMillis()}"
+                        val updated = candidate.copy(
+                            status = DownloadStatus.DOWNLOADING,
+                            speed = "",
+                            etaSeconds = -1L,
+                            error = "",
+                            message = "starting download…",
+                            processId = pid,
+                            attempt = candidate.attempt + 1,
+                        )
+                        replaceLocked(updated)
+                        persistLocked()
+                        updated
+                    }
                 }
             }
             if (next == null) break
@@ -775,6 +891,67 @@ object DownloadManager {
         }
         cleanupDir(dir.absolutePath)
         notifyChanged()
+        notifyFinished(id, completed = true)
+    }
+
+    private fun notificationsEnabled(context: Context): Boolean =
+        context.appPrefs().getBoolean(PrefsKeys.NOTIFICATIONS, true)
+
+    /**
+     * Posts a local completion/failure notification. Downloads keep running in
+     * the foreground service even if notifications are disabled or denied.
+     */
+    private fun notifyFinished(id: String, completed: Boolean) {
+        val ctx = appContext ?: return
+        if (!notificationsEnabled(ctx)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val task = synchronized(lock) { findLocked(id) } ?: return
+        try {
+            val manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!manager.areNotificationsEnabled()) return
+            val channelId = COMPLETED_CHANNEL_ID
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    channelId,
+                    ctx.getString(R.string.completed_channel),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = ctx.getString(R.string.completed_channel_description)
+                },
+            )
+            val openIntent = Intent(ctx, DownloadsActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val pending = PendingIntent.getActivity(
+                ctx,
+                task.id.hashCode(),
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val title = task.title.ifBlank { "Video" }
+            val detail = if (completed) {
+                "Download complete · $title"
+            } else {
+                "Download failed · $title"
+            }
+            val notification = Notification.Builder(ctx, channelId)
+                .setSmallIcon(R.drawable.ic_stat_vidzora)
+                .setColor(0xFF10B981.toInt())
+                .setContentTitle("VIDZORA")
+                .setContentText(detail)
+                .setStyle(Notification.BigTextStyle().bigText(detail))
+                .setCategory(if (completed) Notification.CATEGORY_STATUS else Notification.CATEGORY_ERROR)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build()
+            manager.notify(task.id.hashCode(), notification)
+        } catch (_: Exception) {
+        }
     }
 
     private fun runYoutubeDl(
@@ -880,6 +1057,7 @@ object DownloadManager {
             }
         }
         notifyChanged()
+        notifyFinished(id, completed = false)
     }
 
     private fun isPauseRequested(id: String): Boolean = synchronized(lock) {
@@ -1055,17 +1233,15 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val channelId = CHANNEL_ID
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(channelId) == null) {
-            val channel = NotificationChannel(
-                channelId,
-                "Downloads",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Background download progress"
-                setShowBadge(false)
-            }
-            manager.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            channelId,
+            getString(R.string.download_channel),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.download_channel_description)
+            setShowBadge(false)
         }
+        manager.createNotificationChannel(channel)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
@@ -1076,8 +1252,9 @@ class DownloadService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = Notification.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("clippull")
+            .setSmallIcon(R.drawable.ic_stat_vidzora)
+            .setColor(0xFF10B981.toInt())
+            .setContentTitle("VIDZORA")
             .setContentText("Downloading in the background…")
             .setOngoing(true)
             .setOnlyAlertOnce(true)

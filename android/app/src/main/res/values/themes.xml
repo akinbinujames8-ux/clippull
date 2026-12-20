@@ -1,8 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Clippull" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#08090C</item>
-        <item name="android:navigationBarColor">#08090C</item>
-        <item name="android:windowBackground">#08090C</item>
+    <style name="Theme.Vidzora" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/splash_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">@color/brand_emerald</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+
+    <style name="Theme.Vidzora.Splash" parent="Theme.Vidzora">
+        <item name="android:windowBackground">@drawable/bg_splash</item>
     </style>
 </resources>

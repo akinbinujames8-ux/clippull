@@ -45,7 +45,7 @@ class PlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        palette = AppTheme.palette(ThemeMode.from(this))
+        palette = AppTheme.palette(this)
         AppTheme.applyWindow(this, palette)
         DownloadManager.init(applicationContext)
 

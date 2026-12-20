@@ -16,32 +16,37 @@ fun escaped(value: String): String = value.replace("\\", "\\\\").replace("\"", "
 val admobAppId = envOrProperty(
     "ADMOB_APP_ID",
     "admobAppId",
-    "ca-app-pub-3940256099942544~3347511713",
+    "ca-app-pub-7148599788013254~5520077375",
 )
 val admobBannerId = envOrProperty(
     "ADMOB_BANNER_ID",
     "admobBannerId",
-    "ca-app-pub-3940256099942544/6300978111",
+    "ca-app-pub-7148599788013254/7266430002",
 )
 val admobAppOpenId = envOrProperty(
     "ADMOB_APP_OPEN_ID",
     "admobAppOpenId",
-    "ca-app-pub-3940256099942544/9257395921",
+    "ca-app-pub-7148599788013254/1309882979",
 )
 val admobInterstitialId = envOrProperty(
     "ADMOB_INTERSTITIAL_ID",
     "admobInterstitialId",
-    "ca-app-pub-3940256099942544/1033173712",
+    "ca-app-pub-7148599788013254/7763097333",
 )
 val admobRewardedId = envOrProperty(
     "ADMOB_REWARDED_ID",
     "admobRewardedId",
-    "ca-app-pub-3940256099942544/5224354917",
+    "ca-app-pub-7148599788013254/2814536332",
 )
 val admobRewardedInterstitialId = envOrProperty(
     "ADMOB_REWARDED_INTERSTITIAL_ID",
     "admobRewardedInterstitialId",
-    "ca-app-pub-3940256099942544/5354046379",
+    "ca-app-pub-7148599788013254/5107170522",
+)
+val admobNativeId = envOrProperty(
+    "ADMOB_NATIVE_ID",
+    "admobNativeId",
+    "ca-app-pub-7148599788013254/7571525645",
 )
 
 val keystorePath = System.getenv("KEYSTORE_PATH")?.trim().orEmpty()
@@ -58,8 +63,8 @@ android {
         applicationId = "com.clippull.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.11"
+        versionCode = 13
+        versionName = "2.0"
 
         ndk {
             // Native yt-dlp + ffmpeg payloads are ~50 MB per ABI.
@@ -72,6 +77,7 @@ android {
         buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${escaped(admobInterstitialId)}\"")
         buildConfigField("String", "ADMOB_REWARDED_ID", "\"${escaped(admobRewardedId)}\"")
         buildConfigField("String", "ADMOB_REWARDED_INTERSTITIAL_ID", "\"${escaped(admobRewardedInterstitialId)}\"")
+        buildConfigField("String", "ADMOB_NATIVE_ID", "\"${escaped(admobNativeId)}\"")
     }
 
     signingConfigs {

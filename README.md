@@ -1,6 +1,8 @@
-# clippull
+# VIDZORA
 
-A self-hosted video downloader website. Paste a link, pick a quality, keep the file.
+**Your videos. Your world.**
+
+A self-hosted video downloader website and a native Android app. Paste a link, pick a quality, keep the file.
 Watermark-free where the platform serves a clean stream (TikTok, Instagram, YouTube, X, Facebook, Vimeo, Reddit, SoundCloud and the rest of the yt-dlp extractor list).
 
 ## Stack
@@ -73,15 +75,15 @@ Downloads go to a per-request temp directory that is deleted `DOWNLOAD_GRACE` se
 ## Docker
 
 ```bash
-docker build -t clippull .
-docker run --rm -p 8000:8000 clippull
+docker build -t vidzora .
+docker run --rm -p 8000:8000 vidzora
 ```
 
 With cookies:
 
 ```bash
 docker run --rm -p 8000:8000 -v "$PWD/cookies.txt:/cookies.txt:ro" \
-  -e YTDLP_COOKIES_FILE=/cookies.txt clippull
+  -e YTDLP_COOKIES_FILE=/cookies.txt vidzora
 ```
 
 ## Ads
@@ -121,32 +123,34 @@ social bars/popunders. See [ads/README.md](ads/README.md).
 `android/` is a fully native Kotlin app — no WebView, no server and no tunnel
 needed. It runs yt-dlp + FFmpeg on the phone (bundled yt-dlp — no extra
 runtime download), fetches video info once and reuses it for the download,
-then saves straight to `Downloads/clippull` (or a folder you pick) with the
+then saves straight to `Downloads/VIDZORA` (or a folder you pick) with the
 real filename, so bytes start flowing right after you tap **Download**.
 
-v1.11 adds:
-- **Save anywhere** — Android folder picker (`ACTION_OPEN_DOCUMENT_TREE`) for
-  a custom save folder, with automatic fallback to `Downloads/clippull`.
-- **Real download queue** — active/completed tabs, live percentage, speed and
-  remaining time, pause/resume/cancel/retry, and a foreground service so
-  downloads continue when the app is minimized. Dropped connections are
-  retried automatically and partial files resume.
-- **History & stats** — past links with Re-download, plus total files saved
-  and storage used.
-- **Built-in player, gallery & trimmer** — play downloads inside clippull,
-  browse them in a thumbnail gallery, trim a clip before saving or trim any
-  downloaded video with the bundled FFmpeg.
-- **Subtitles (.srt)** — pick a caption language on the result card.
-- **Share sheet intake** — share a link from YouTube/TikTok/Instagram/etc.
-  straight to clippull and it starts fetching; Pro can batch shared links.
-- **Size estimates, themes, onboarding & clear errors** — approximate size per
-  quality, Light/Dark/AMOLED black themes, copy-link tips per platform, and
-  friendly messages for private, region-locked or unsupported links.
-- **clippull Pro** — one-time in-app purchase (`clippull_pro`) that removes all
-  ads, unlocks HD/4K without rewarded ads, and enables batch downloads.
-- **Support & feedback** — report a broken link or request a platform from the
-  in-app support button (opens a pre-filled GitHub issue, or copies details
-  if no browser is available).
+VIDZORA 2.0 is a complete visual and product refresh:
+
+- **Branded experience** — emerald Material 3-inspired palette, custom
+  play/frame logo, animated splash with the “Your videos. Your world.”
+  tagline, and a responsive layout for Android 15 and low/mid-range phones.
+- **Home** — greeting, large link field with Paste + Download, supported
+  platforms, real active-download progress, recent downloads, library
+  shortcut, real file/space statistics and storage tools.
+- **Downloads** — active/completed tabs with live percentage, speed, ETA,
+  pause/resume/cancel/retry, background foreground service and real
+  completion notifications. Dropped connections resume automatically.
+- **History** — every link with date, status, retry/resume/play/re-download,
+  per-entry removal and clear-history.
+- **Library** — thumbnail, title, size, download date, search, sorting, Play,
+  Share and Delete, plus the built-in player and trimmer.
+- **Settings** — System/Light/Dark theme, default quality, download folder,
+  Wi-Fi-only queueing, notifications, storage dashboard, clear cache, privacy,
+  terms, support, rate app and about.
+- **Storage dashboard** — total videos, real used/free space, download folder,
+  open folder, and safe temporary-file cleanup that keeps active downloads.
+- **VIDZORA Pro** — free-vs-Pro comparison, benefits, real Google Play price,
+  purchase and restore. The app never invents a price or fakes payment success.
+- **On-device engine** — `.srt` subtitles, share-sheet link intake, size
+  estimates, batch downloads for Pro, friendly errors, and automatic signed
+  updates.
 
 GitHub Actions builds it on every push that touches `android/` or the workflow
 and attaches the APK to the `android-latest` release:
@@ -155,7 +159,9 @@ and attaches the APK to the `android-latest` release:
 https://github.com/akinbinujames8-ux/clippull/releases/latest/download/clippull-android.apk
 ```
 
-Install on Android 8+ (64-bit `arm64-v8a`; allow installs from unknown sources).
+The asset names `clippull-android.apk` and `clippull-version.json` are kept
+intentionally so existing installs continue to auto-update. Install on
+Android 8+ (64-bit `arm64-v8a`; allow installs from unknown sources).
 
 ### Ad placements in the app
 
@@ -167,15 +173,15 @@ Install on Android 8+ (64-bit `arm64-v8a`; allow installs from unknown sources).
 | Interstitial | Fallback after a download is saved | At most once per 60s |
 | Rewarded | Opt-in to unlock HD (1080p+) | User-triggered |
 
-After **Fetch**, every available resolution is listed with its estimated size
-(for example `1080×1920 video · ~13.5 MB · HD ad`), plus **Best quality (video)**
-and **Audio only (MP3)**. HD choices (1080p+) are labeled "· HD ad" and show one
-rewarded ad before downloading. Lower qualities and MP3 stay free. A completed
-download may show the rewarded interstitial; finishing it adds a free HD unlock
-for a later download. The app requests Google UMP consent before loading ads,
-so EEA/UK users get the required consent form.
+After **Download**, every available resolution is listed with its estimated
+size (for example `1080×1920 video · ~13.5 MB · HD ad`), plus **Best quality
+(video)** and **Audio only (MP3)**. HD choices (1080p+) are labeled "· HD ad"
+and show one rewarded ad before downloading. Lower qualities and MP3 stay
+free. A completed download may show the rewarded interstitial; finishing it
+adds a free HD unlock for a later download. The app requests Google UMP
+consent before loading ads, so EEA/UK users get the required consent form.
 
-**clippull Pro** (`clippull_pro`, one-time InApp product via Google Play
+**VIDZORA Pro** (`clippull_pro`, one-time InApp product via Google Play
 Billing 7.1.1) removes banner and full-screen ads, bypasses the HD/4K rewarded
 gate, and unlocks batch downloads. Entitlement is cached locally for offline
 use and restored automatically from Google Play. Live purchases require the
@@ -191,10 +197,19 @@ AdMob IDs come from repository secrets at build time:
 - Repository secret `ADMOB_INTERSTITIAL_ID` — Interstitial unit
 - Repository secret `ADMOB_REWARDED_ID` — Rewarded unit
 - Repository secret `ADMOB_REWARDED_INTERSTITIAL_ID` — Rewarded interstitial unit
+- Repository secret `ADMOB_NATIVE_ID` — Native advanced unit (reserved for future native placements)
 
 Create all units under the same AdMob app (package `com.clippull.app`), then
 re-run the **Android APK** workflow. If a secret is missing the build falls
 back to Google's test unit.
+
+**Important:** AdMob only fully serves ads after the app passes its app
+readiness review. New apps need a public listing in a supported store (Google
+Play, Amazon Appstore, Samsung Galaxy Store, OPPO App Market, VIVO App Store or
+Xiaomi GetApps) linked in AdMob. A GitHub-only APK is treated as an
+unsupported/unpublished app and will receive limited or no ads until it is
+listed and linked. Check **Apps → View all apps** in AdMob for the review
+status before expecting live ads.
 
 ### Online updates
 
@@ -224,7 +239,7 @@ Builds from v1.2 onward are release-signed; uninstall any earlier debug-signed
 APK once before installing v1.2.
 
 The app uses the native Android clipboard for **Paste** and writes finished
-downloads through MediaStore into `Downloads/clippull` (or your chosen folder).
+downloads through MediaStore into `Downloads/VIDZORA` (or your chosen folder).
 On Android 13+ it asks once for notification permission to show download
 progress; on Android 8/9 it asks once for storage permission so files can be
 saved to Downloads.

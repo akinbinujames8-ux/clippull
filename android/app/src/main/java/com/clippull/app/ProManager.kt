@@ -15,7 +15,8 @@ import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
 
 /**
- * One-time in-app purchase ("clippull_pro") backed by Google Play Billing.
+ * One-time in-app purchase ("clippull_pro", the existing Play product id)
+ * backed by Google Play Billing for VIDZORA Pro.
  *
  * The entitlement is cached locally so Pro stays active offline. If the app was
  * sideloaded (not installed from Google Play) Billing reports BILLING_UNAVAILABLE
@@ -163,6 +164,28 @@ object ProManager {
         }
     }
 
+    /**
+     * Queries the real Play Billing product so the Pro page can display the
+     * localized price. Never invents a price when Play has no product yet.
+     */
+    fun loadPrice(callback: (String?, String?) -> Unit) {
+        whenReady({
+            val deliver = { details: ProductDetails? ->
+                if (details == null) {
+                    callback(
+                        null,
+                        productQueryError.ifBlank { "VIDZORA Pro isn't available in Google Play yet." },
+                    )
+                } else {
+                    callback(details.oneTimePurchaseOfferDetails?.formattedPrice, null)
+                }
+            }
+            if (productDetails != null) deliver(productDetails) else fetchProductDetails(deliver)
+        }, { message ->
+            callback(null, message)
+        })
+    }
+
     fun purchase(activity: Activity, callback: (Boolean, String) -> Unit) {
         if (isPro(activity)) {
             callback(true, "Pro is already active on this device.")
@@ -246,9 +269,9 @@ object ProManager {
                 }
                 if (owned != null) {
                     grantPurchase(owned)
-                    callback(true, "Pro restored — ads are gone and HD/4K + batch downloads are unlocked.")
+                    callback(true, "VIDZORA Pro restored — ads are gone and HD/4K + batch downloads are unlocked.")
                 } else {
-                    callback(false, "No previous clippull Pro purchase was found for this Google account.")
+                    callback(false, "No previous VIDZORA Pro purchase was found for this Google account.")
                 }
             }
         }, { message ->
@@ -286,13 +309,13 @@ object ProManager {
                 when {
                     owned -> finishPurchase(
                         true,
-                        "Pro unlocked — ads removed, HD/4K and batch downloads enabled.",
+                        "VIDZORA Pro unlocked — ads removed, HD/4K and batch downloads enabled.",
                     )
                     pending -> finishPurchase(
                         false,
                         "Purchase is pending. Pro unlocks automatically after Google Play completes it.",
                     )
-                    else -> finishPurchase(false, "Purchase finished, but clippull Pro wasn't included.")
+                    else -> finishPurchase(false, "Purchase finished, but VIDZORA Pro wasn't included.")
                 }
             }
             BillingClient.BillingResponseCode.USER_CANCELED -> finishPurchase(false, "Purchase cancelled.")
@@ -308,12 +331,12 @@ object ProManager {
 
     private fun productUnavailableMessage(): String {
         if (productQueryError.isNotBlank()) return productQueryError
-        return "clippull Pro isn't available in Google Play yet. Check your connection and try again."
+        return "VIDZORA Pro isn't available in Google Play yet. Check your connection and try again."
     }
 
     private fun billingMessage(result: BillingResult): String = when (result.responseCode) {
         BillingClient.BillingResponseCode.BILLING_UNAVAILABLE ->
-            "Google Play billing isn't available on this device. Pro purchases need the Google Play version of clippull."
+            "Google Play billing isn't available on this device. Pro purchases need the Google Play version of VIDZORA."
         BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE,
         BillingClient.BillingResponseCode.SERVICE_DISCONNECTED,
         BillingClient.BillingResponseCode.SERVICE_TIMEOUT,
@@ -321,7 +344,7 @@ object ProManager {
         BillingClient.BillingResponseCode.FEATURE_NOT_SUPPORTED ->
             "In-app purchases aren't supported on this device."
         BillingClient.BillingResponseCode.ITEM_UNAVAILABLE ->
-            "clippull Pro isn't set up in Google Play yet."
+            "VIDZORA Pro isn't set up in Google Play yet."
         BillingClient.BillingResponseCode.DEVELOPER_ERROR ->
             "Google Play billing reported a setup error. Please try again later."
         BillingClient.BillingResponseCode.NETWORK_ERROR ->

@@ -3,14 +3,19 @@ package com.clippull.app
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 object PrefsKeys {
     const val FILE = "settings"
@@ -21,19 +26,26 @@ object PrefsKeys {
     const val ONBOARDING_SEEN = "onboarding_seen"
     const val HD_BONUS_UNLOCKS = "hd_bonus_unlocks"
     const val POST_NOTIFICATIONS_ASKED = "post_notifications_asked"
+    const val DEFAULT_QUALITY = "default_quality"
+    const val WIFI_ONLY = "wifi_only"
+    const val NOTIFICATIONS = "notifications_enabled"
 }
 
 fun Context.appPrefs(): SharedPreferences = getSharedPreferences(PrefsKeys.FILE, Context.MODE_PRIVATE)
 
 enum class ThemeMode(val key: String, val label: String) {
-    DARK("dark", "Dark"),
+    SYSTEM("system", "System"),
     LIGHT("light", "Light"),
-    AMOLED("amoled", "AMOLED black");
+    DARK("dark", "Dark");
 
     companion object {
         fun from(context: Context): ThemeMode {
-            val key = context.appPrefs().getString(PrefsKeys.THEME, DARK.key)
-            return entries.firstOrNull { it.key == key } ?: DARK
+            val key = context.appPrefs().getString(PrefsKeys.THEME, SYSTEM.key)
+            return when (key) {
+                "light" -> LIGHT
+                "dark", "amoled" -> DARK
+                else -> SYSTEM
+            }
         }
     }
 }
@@ -56,67 +68,75 @@ data class Palette(
 )
 
 object AppTheme {
-    fun palette(mode: ThemeMode): Palette = when (mode) {
-        ThemeMode.DARK -> Palette(
-            mode = mode,
-            bg = 0xFF08090C.toInt(),
-            panel = 0xFF12141A.toInt(),
-            panelAlt = 0xFF1A1D24.toInt(),
-            line = 0x18FFFFFF,
-            text = 0xFFF2F4F0.toInt(),
-            muted = 0xFF8B918A.toInt(),
-            accent = 0xFFB6FF4D.toInt(),
-            accentInk = 0xFF101405.toInt(),
-            danger = 0xFFFF7A6B.toInt(),
-            selectedBg = 0x1FB6FF4D,
-            track = 0x33FFFFFF,
-            isLight = false,
-            dialogTheme = android.R.style.Theme_DeviceDefault_Dialog_Alert,
-        )
+    private fun isSystemDark(context: Context): Boolean =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    fun palette(context: Context): Palette {
+        val chosen = ThemeMode.from(context)
+        val effective = when (chosen) {
+            ThemeMode.SYSTEM -> if (isSystemDark(context)) ThemeMode.DARK else ThemeMode.LIGHT
+            else -> chosen
+        }
+        return paletteFor(effective)
+    }
+
+    private fun paletteFor(mode: ThemeMode): Palette = when (mode) {
         ThemeMode.LIGHT -> Palette(
-            mode = mode,
-            bg = 0xFFF4F6F0.toInt(),
+            mode = ThemeMode.LIGHT,
+            bg = 0xFFF4F9F6.toInt(),
             panel = 0xFFFFFFFF.toInt(),
-            panelAlt = 0xFFEDF1E6.toInt(),
-            line = 0x1A000000,
-            text = 0xFF12160D.toInt(),
-            muted = 0xFF5F6858.toInt(),
-            accent = 0xFF3E7B00.toInt(),
+            panelAlt = 0xFFEAF3EE.toInt(),
+            line = 0x1A0B1F16,
+            text = 0xFF0B1F16.toInt(),
+            muted = 0xFF5C7266.toInt(),
+            accent = 0xFF0B8F5A.toInt(),
             accentInk = 0xFFFFFFFF.toInt(),
             danger = 0xFFB3261E.toInt(),
-            selectedBg = 0x1F3E7B00,
+            selectedBg = 0x1F0B8F5A,
             track = 0x22000000,
             isLight = true,
             dialogTheme = android.R.style.Theme_DeviceDefault_Light_Dialog_Alert,
         )
-        ThemeMode.AMOLED -> Palette(
-            mode = mode,
-            bg = 0xFF000000.toInt(),
-            panel = 0xFF070809.toInt(),
-            panelAlt = 0xFF101210.toInt(),
+        else -> Palette(
+            mode = ThemeMode.DARK,
+            bg = 0xFF07110D.toInt(),
+            panel = 0xFF0E1B15.toInt(),
+            panelAlt = 0xFF14251D.toInt(),
             line = 0x22FFFFFF,
-            text = 0xFFF2F4F0.toInt(),
-            muted = 0xFF8B918A.toInt(),
-            accent = 0xFFB6FF4D.toInt(),
-            accentInk = 0xFF101405.toInt(),
-            danger = 0xFFFF7A6B.toInt(),
-            selectedBg = 0x1FB6FF4D,
+            text = 0xFFF3F8F4.toInt(),
+            muted = 0xFF93A89C.toInt(),
+            accent = 0xFF3DDC97.toInt(),
+            accentInk = 0xFF04140C.toInt(),
+            danger = 0xFFFF7A7A.toInt(),
+            selectedBg = 0x263DDC97,
             track = 0x33FFFFFF,
             isLight = false,
             dialogTheme = android.R.style.Theme_DeviceDefault_Dialog_Alert,
         )
     }
 
-    @Suppress("DEPRECATION")
     fun applyWindow(activity: Activity, palette: Palette) {
-        activity.window.statusBarColor = palette.bg
-        activity.window.navigationBarColor = palette.bg
-        val flags = if (palette.isLight) {
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        } else {
-            0
+        val window = activity.window
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = palette.isLight
+        controller.isAppearanceLightNavigationBars = palette.isLight
+    }
+
+    /**
+     * Android 15 draws apps edge-to-edge. Apply the system-bar insets to the
+     * root so content never hides behind the status or navigation bars.
+     */
+    fun applyInsets(root: View) {
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(0, bars.top, 0, bars.bottom)
+            insets
         }
-        activity.window.decorView.systemUiVisibility = flags
+        ViewCompat.requestApplyInsets(root)
     }
 }
 
@@ -135,6 +155,7 @@ fun Context.uiLabel(text: String, sizeSp: Float, color: Int, bold: Boolean = fal
         this.text = text
         textSize = sizeSp
         setTextColor(color)
+        includeFontPadding = false
         if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
 
@@ -146,16 +167,16 @@ fun Context.uiButton(text: String, palette: Palette, primary: Boolean): Button =
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(if (primary) palette.accentInk else palette.text)
         background = if (primary) {
-            roundedDrawable(palette.accent, 12)
+            roundedDrawable(palette.accent, 14)
         } else {
-            roundedDrawable(palette.panel, 12, palette.line)
+            roundedDrawable(palette.panel, 14, palette.line)
         }
         stateListAnimator = null
-        minHeight = dp(42)
-        minimumHeight = dp(42)
+        minHeight = dp(46)
+        minimumHeight = dp(46)
         minWidth = 0
         minimumWidth = 0
-        setPadding(dp(12), 0, dp(12), 0)
+        setPadding(dp(14), 0, dp(14), 0)
     }
 
 fun Context.rowParams(width: Int, height: Int, topMarginDp: Int = 0): LinearLayout.LayoutParams =

@@ -82,7 +82,7 @@ object MediaPublisher {
     fun saveLocationLabel(context: Context): String {
         val prefs = context.appPrefs()
         return prefs.getString(PrefsKeys.SAVE_FOLDER_NAME, null)?.takeIf { it.isNotBlank() }
-            ?: "Downloads/clippull"
+            ?: "Downloads/VIDZORA"
     }
 
     fun hasCustomSaveFolder(context: Context): Boolean =
@@ -171,7 +171,7 @@ object MediaPublisher {
 
     fun publish(context: Context, file: File): PublishedFile {
         val safeName = sanitizeFilename(file.name)
-            ?: "clippull-${System.currentTimeMillis()}.${file.extension.ifBlank { "mp4" }}"
+            ?: "vidzora-${System.currentTimeMillis()}.${file.extension.ifBlank { "mp4" }}"
         val mime = mimeTypeForName(safeName)
         val prefs = context.appPrefs()
         val treeString = prefs.getString(PrefsKeys.SAVE_TREE_URI, null)
@@ -199,7 +199,7 @@ object MediaPublisher {
                     }
                 }
             } catch (_: Exception) {
-                // Permission revoked or provider issue: fall back to Downloads/clippull.
+                // Permission revoked or provider issue: fall back to Downloads/VIDZORA.
             }
         }
 
@@ -207,7 +207,7 @@ object MediaPublisher {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/clippull")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/VIDZORA")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
@@ -233,13 +233,13 @@ object MediaPublisher {
                 uriString = uri.toString(),
                 path = "",
                 mime = mime,
-                location = "Downloads/clippull",
+                location = "Downloads/VIDZORA",
             )
         }
 
         @Suppress("DEPRECATION")
         val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val folder = File(publicDownloads, "clippull").apply { mkdirs() }
+        val folder = File(publicDownloads, "VIDZORA").apply { mkdirs() }
         val target = uniqueFile(folder, safeName)
         return try {
             file.copyTo(target, overwrite = false)
@@ -249,12 +249,12 @@ object MediaPublisher {
                 uriString = Uri.fromFile(target).toString(),
                 path = target.absolutePath,
                 mime = mime,
-                location = "Downloads/clippull",
+                location = "Downloads/VIDZORA",
             )
         } catch (_: Exception) {
             val fallbackDir = File(
                 context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
-                "clippull",
+                "VIDZORA",
             ).apply { mkdirs() }
             val fallback = uniqueFile(fallbackDir, safeName)
             file.copyTo(fallback, overwrite = false)

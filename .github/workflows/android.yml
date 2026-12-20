@@ -34,8 +34,8 @@ jobs:
             echo "::error::KEYSTORE_BASE64 secret is missing"
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/clippull-release.p12"
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/clippull-release.p12" >> "$GITHUB_ENV"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vidzora-release.p12"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/vidzora-release.p12" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
         working-directory: android
@@ -49,6 +49,7 @@ jobs:
           ADMOB_INTERSTITIAL_ID: ${{ secrets.ADMOB_INTERSTITIAL_ID }}
           ADMOB_REWARDED_ID: ${{ secrets.ADMOB_REWARDED_ID }}
           ADMOB_REWARDED_INTERSTITIAL_ID: ${{ secrets.ADMOB_REWARDED_INTERSTITIAL_ID }}
+          ADMOB_NATIVE_ID: ${{ secrets.ADMOB_NATIVE_ID }}
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Rename APK
@@ -70,7 +71,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: clippull-android-apk
+          name: vidzora-android-apk
           path: |
             clippull-android.apk
             clippull-version.json
@@ -80,20 +81,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view android-latest >/dev/null 2>&1 || \
-            gh release create android-latest --title "clippull Android (latest)" --notes "Signed release APK. Install on Android 8+."
+            gh release create android-latest --title "VIDZORA Android (latest)" --notes "Signed release APK. Install on Android 8+."
           gh release upload android-latest clippull-android.apk clippull-version.json --clobber
           gh release edit android-latest --latest \
             --notes "Signed native Android app built from ${{ github.sha }}.
 
-          On-device yt-dlp + FFmpeg (no server or tunnel required).
-          v1.11: custom save folder, live speed/ETA queue with pause/resume and
-          background service, active/completed tabs, history + stats, built-in
-          player/gallery/trimmer, .srt subtitles, share-sheet link intake, size
-          estimates, Light/Dark/AMOLED themes, onboarding tips, friendly errors,
-          clippull Pro (remove ads + HD/4K + batch via Play Billing), support
-          button, and new rewarded-interstitial ad after download completion.
+          VIDZORA 2.0 — Your videos. Your world.
+          A complete emerald redesign: branded splash and logo, Home, Downloads,
+          History and Settings tabs, searchable Library with thumbnails, storage
+          dashboard, and a real Google Play Billing Pro page. On-device yt-dlp +
+          FFmpeg, live speed/ETA queue with pause/resume, background service,
+          real download notifications, .srt subtitles, share-sheet link intake,
+          built-in player/trimmer, System/Light/Dark themes, friendly errors,
+          AdMob banners and opt-in rewarded ads, and automatic signed updates.
           Install on Android 8+ (64-bit arm64-v8a; allow installs from unknown sources).
           Existing installs auto-download new releases in the background, verify
-          the signature, and open Android's system installer. Grant clippull the
+          the signature, and open Android's system installer. Grant VIDZORA the
           one-time \"Install unknown apps\" permission, then confirm Android's
-          Install prompt. Same release key, so no uninstall is needed."
+          Install prompt. Same release key, so no uninstall is needed.
+
+          Legacy asset names clippull-android.apk and clippull-version.json are
+          kept intentionally so existing installs keep receiving auto-updates."
